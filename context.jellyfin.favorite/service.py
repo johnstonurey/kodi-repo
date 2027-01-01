@@ -6,7 +6,7 @@ import xbmcgui
 import xbmcvfs
 
 PATCH_MARKER = "9001"
-PATCH_TAG = "jf_fav_patch_v130"
+PATCH_TAG = "jf_fav_patch_v132"
 OLD_KEYMAP = "special://profile/keymaps/jellyfin_favorite.xml"
 
 def notify(msg):
@@ -142,13 +142,12 @@ def patch_active_skin():
         ET.SubElement(fav_btn, "visible").text = "String.IsEqual(Window(Home).Property(Jellyfin.FavReady),true)"
         ET.SubElement(fav_btn, "ondown").text = "996"
 
-        anim = ET.SubElement(list_ctrl, "animation", {
-            "effect": "slide",
-            "end": f"0,{btn_height}",
-            "time": "0",
-            "condition": "String.IsEqual(Window(Home).Property(Jellyfin.FavReady),true)",
-        })
-        anim.text = "Conditional"
+        top_el = list_ctrl.find("top")
+        new_top_val = str(int(orig_top) + int(btn_height))
+        if top_el is not None:
+            top_el.text = new_top_val
+        else:
+            ET.SubElement(list_ctrl, "top").text = new_top_val
         ET.SubElement(list_ctrl, "onup").text = PATCH_MARKER
         ET.SubElement(list_ctrl, "onfocus", {
             "condition": "String.IsEqual(Window(Home).Property(Jellyfin.FavReady),true)"

@@ -108,7 +108,7 @@ def jf_api_request(conn_info, endpoint, method="GET"):
     url = f"{conn_info['url']}{endpoint}"
     token = conn_info["token"]
     headers = {
-        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.3.1", Token="{token}"',
+        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.3.2", Token="{token}"',
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
@@ -152,6 +152,7 @@ def check_status():
         win.setProperty("Jellyfin.FavItemId", jf_id)
         win.setProperty("Jellyfin.FavTitle", title)
         win.setProperty("Jellyfin.FavReady", "true")
+        xbmc.sleep(60)
         if xbmc.getCondVisibility("Window.IsActive(contextmenu)"):
             xbmc.executebuiltin("SetFocus(9001)")
     except Exception as e:
