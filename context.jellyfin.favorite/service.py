@@ -2,10 +2,15 @@ import copy
 import os
 import xml.etree.ElementTree as ET
 import xbmc
+import xbmcgui
 import xbmcvfs
 
 PATCH_MARKER = "9001"
 OLD_KEYMAP = "special://profile/keymaps/jellyfin_favorite.xml"
+
+def notify(msg):
+    xbmc.log(f"[context.jellyfin.favorite] {msg}", xbmc.LOGINFO)
+    xbmcgui.Dialog().notification("JF Fav Patcher", msg, xbmcgui.NOTIFICATION_INFO, 3500)
 
 def cleanup_old_keymap():
     path = xbmcvfs.translatePath(OLD_KEYMAP)
@@ -13,16 +18,20 @@ def cleanup_old_keymap():
         try:
             os.remove(path)
             xbmc.executebuiltin("Action(reloadkeymaps)")
-            xbmc.log("[context.jellyfin.favorite] Removed legacy jellyfin_favorite.xml keymap", xbmc.LOGINFO)
         except Exception as e:
             xbmc.log(f"[context.jellyfin.favorite] Keymap cleanup error: {e}", xbmc.LOGERROR)
 
 def find_dialog_xml():
-    skin_dir = xbmcvfs.translatePath("special://skin/")
-    for sub in ("xml", "1080i", "720p"):
-        candidate = os.path.join(skin_dir, sub, "DialogContextMenu.xml")
-        if os.path.isfile(candidate):
-            return candidate
+    skin_id = xbmc.getSkinDir()
+    candidates = [
+        xbmcvfs.translatePath(f"special://home/addons/{skin_id}/xml/DialogContextMenu.xml"),
+        xbmcvfs.translatePath(f"special://home/addons/{skin_id}/1080i/DialogContextMenu.xml"),
+        xbmcvfs.translatePath("special://skin/xml/DialogContextMenu.xml"),
+        xbmcvfs.translatePath("special://skin/1080i/DialogContextMenu.xml"),
+    ]
+    for c in candidates:
+        if os.path.isfile(c):
+            return c
     return None
 
 def patch_active_skin():
@@ -31,105 +40,118 @@ def patch_active_skin():
         return False
 
     try:
-        with open(xml_path, "r", encoding="utf-8") as f:
-            raw = f.read()
-
-        if f'id="{PATCH_MARKER}"' in raw:
-            return False
-
-        # Backup original once
         bak_path = xml_path + ".jf_bak"
-        if not os.path.exists(bak_path):
+        if os.path.exists(bak_path):
+            with open(bak_path, "r", encoding="utf-8") as f:
+                raw = f.read()
+        else:
+            with open(xml_path, "r", encoding="utf-8") as f:
+                raw = f.read()
             with open(bak_path, "w", encoding="utf-8") as f:
                 f.write(raw)
 
-        tree = ET.parse(xml_path)
-        root = tree.getroot()
-
-        # 1. Add <onload> hook to check Jellyfin favorite state on dialog open
-        onload_cmd = "RunScript(context.jellyfin.favorite,check)"
-        has_onload = any((el.text or "").strip() == onload_cmd for el in root.findall("onload"))
-        if not has_onload:
-            onload_el = ET.Element("onload")
-            onload_el.text = onload_cmd
-            root.insert(0, onload_el)
-
-        # 2. Locate grouplist id="996" and its parent container
-        parent_map = {child: parent for parent in root.iter() for child in parent}
-        grouplist = None
-        for ctrl in root.iter("control"):
-            if ctrl.attrib.get("id") == "996":
-                grouplist = ctrl
-                break
-
-        if grouplist is None:
-            xbmc.log("[context.jellyfin.favorite] Could not find grouplist 996 in DialogContextMenu.xml", xbmc.LOGWARNING)
+        # Check if already patched with v1.2.2 wrapper
+        with open(xml_path, "r", encoding="utf-8") as f:
+            current_raw = f.read()
+        if "jf_fav_wrapper" in current_raw:
             return False
 
-        container = parent_map[grouplist]
+        root = ET.fromstring(raw)
+        tree = ET.ElementTree(root)
 
-        # 3. Clone template button id="1000" (or build clean fallback button)
+        # 1. Run check script on dialog open
+        onload_cmd = "RunScript(context.jellyfin.favorite,check)"
+        onload_el = ET.Element("onload")
+        onload_el.text = onload_cmd
+        root.insert(0, onload_el)
+
+        # 2. Find grouplist 996 and button 1000
+        parent_map = {child: parent for parent in root.iter() for child in parent}
+        list_ctrl = None
         btn_1000 = None
         for ctrl in root.iter("control"):
-            if ctrl.attrib.get("id") == "1000":
+            cid = ctrl.attrib.get("id")
+            if cid == "996":
+                list_ctrl = ctrl
+            elif cid == "1000":
                 btn_1000 = ctrl
-                break
 
+        if list_ctrl is None:
+            notify("No id=996 found in DialogContextMenu.xml")
+            return False
+
+        container = parent_map[list_ctrl]
+
+        # Capture original position/size from grouplist 996
+        orig_left = (list_ctrl.findtext("left") or "0").strip()
+        orig_top = (list_ctrl.findtext("top") or "100").strip()
+        orig_width = (list_ctrl.findtext("width") or "450").strip()
+        orig_height = (list_ctrl.findtext("height") or "325").strip()
+
+        # Build wrapper grouplist so 9001 and 996 stack cleanly with zero gap when 9001 is hidden
+        wrapper = ET.Element("control", {"type": "grouplist", "id": "9000"})
+        ET.SubElement(wrapper, "description").text = "jf_fav_wrapper"
+        ET.SubElement(wrapper, "left").text = orig_left
+        ET.SubElement(wrapper, "top").text = orig_top
+        ET.SubElement(wrapper, "width").text = orig_width
+        ET.SubElement(wrapper, "height").text = orig_height
+        ET.SubElement(wrapper, "orientation").text = "vertical"
+        ET.SubElement(wrapper, "itemgap").text = "0"
+        ET.SubElement(wrapper, "usecontrolcoords").text = "true"
+
+        # Clone button 1000 styling for 9001
         if btn_1000 is not None:
             fav_btn = copy.deepcopy(btn_1000)
             fav_btn.attrib["id"] = PATCH_MARKER
-            for tag in ("label", "label2", "onclick", "visible"):
+            for tag in ("top", "label", "label2", "onclick", "visible", "onup", "ondown"):
                 for old in fav_btn.findall(tag):
                     fav_btn.remove(old)
 
-            # Hide Kodi-native local Add/Remove to favourites on button 1000
+            # Hide Kodi-native Add/Remove to favourites on button 1000
             hide_cond = "!String.IsEqual(Control.GetLabel(1000),$LOCALIZE[14076]) + !String.IsEqual(Control.GetLabel(1000),$LOCALIZE[14077])"
             existing_vis = btn_1000.find("visible")
             if existing_vis is not None and (existing_vis.text or "").strip():
                 existing_vis.text = f"({existing_vis.text.strip()}) + ({hide_cond})"
             else:
-                vis_1000 = ET.SubElement(btn_1000, "visible")
-                vis_1000.text = hide_cond
+                ET.SubElement(btn_1000, "visible").text = hide_cond
         else:
             fav_btn = ET.Element("control", {"type": "button", "id": PATCH_MARKER})
+            ET.SubElement(fav_btn, "left").text = "25"
             ET.SubElement(fav_btn, "width").text = "400"
-            ET.SubElement(fav_btn, "height").text = "60"
+            ET.SubElement(fav_btn, "height").text = "65"
             ET.SubElement(fav_btn, "align").text = "center"
-            ET.SubElement(fav_btn, "aligny").text = "center"
 
-        lbl = ET.SubElement(fav_btn, "label")
-        lbl.text = "$INFO[Window(Home).Property(Jellyfin.FavLabel)]"
+        ET.SubElement(fav_btn, "label").text = "$INFO[Window(Home).Property(Jellyfin.FavLabel)]"
+        ET.SubElement(fav_btn, "onclick").text = "Dialog.Close(contextmenu)"
+        ET.SubElement(fav_btn, "onclick").text = "RunScript(context.jellyfin.favorite,toggle)"
+        ET.SubElement(fav_btn, "visible").text = "String.IsEqual(Window(Home).Property(Jellyfin.FavReady),true)"
+        ET.SubElement(fav_btn, "ondown").text = "996"
 
-        clk = ET.SubElement(fav_btn, "onclick")
-        clk.text = "Dialog.Close(contextmenu)"
-        clk2 = ET.SubElement(fav_btn, "onclick")
-        clk2.text = "RunScript(context.jellyfin.favorite,toggle)"
+        # Adjust grouplist 996 inside wrapper so it sits directly below 9001
+        for tag in ("left", "top"):
+            el = list_ctrl.find(tag)
+            if el is not None:
+                el.text = "0"
+        ET.SubElement(list_ctrl, "onup").text = PATCH_MARKER
+        ET.SubElement(list_ctrl, "onfocus", {"condition": "String.IsEqual(Window(Home).Property(Jellyfin.FavReady),true)"}).text = f"SetFocus({PATCH_MARKER})"
 
-        vis = ET.SubElement(fav_btn, "visible")
-        vis.text = "String.IsEqual(Window(Home).Property(Jellyfin.FavReady),true)"
-
-        # Insert custom button right above grouplist 996
-        idx = list(container).index(grouplist)
-        container.insert(idx, fav_btn)
-
-        # Ensure D-pad down from 9001 moves smoothly into 996 (and up from 996 moves to 9001)
-        if fav_btn.find("ondown") is None:
-            ET.SubElement(fav_btn, "ondown").text = "996"
-        if grouplist.find("onup") is None:
-            ET.SubElement(grouplist, "onup").text = PATCH_MARKER
+        idx = list(container).index(list_ctrl)
+        container.remove(list_ctrl)
+        wrapper.append(fav_btn)
+        wrapper.append(list_ctrl)
+        container.insert(idx, wrapper)
 
         ET.indent(tree, space="    ")
         tree.write(xml_path, encoding="utf-8", xml_declaration=True)
-        xbmc.log(f"[context.jellyfin.favorite] Patched {xml_path} successfully", xbmc.LOGINFO)
+        notify("Patched DialogContextMenu.xml (v1.2.2)! Restart Kodi once.")
         return True
     except Exception as e:
-        xbmc.log(f"[context.jellyfin.favorite] XML patch error: {e}", xbmc.LOGERROR)
+        notify(f"Patch error: {e}")
         return False
 
 if __name__ == "__main__":
     cleanup_old_keymap()
-    if patch_active_skin():
-        xbmc.executebuiltin("ReloadSkin()")
+    patch_active_skin()
 
     monitor = xbmc.Monitor()
     last_skin = xbmc.getSkinDir()
@@ -139,5 +161,4 @@ if __name__ == "__main__":
         cur_skin = xbmc.getSkinDir()
         if cur_skin != last_skin:
             last_skin = cur_skin
-            if patch_active_skin():
-                xbmc.executebuiltin("ReloadSkin()")
+            patch_active_skin()
