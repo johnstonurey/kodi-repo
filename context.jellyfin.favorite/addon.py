@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sqlite3
 import sys
 import urllib.request
@@ -91,7 +92,7 @@ def jf_api_request(conn_info, endpoint, method="GET"):
     url = f"{conn_info['url']}{endpoint}"
     token = conn_info["token"]
     headers = {
-        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.2.0", Token="{token}"',
+        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.2.3", Token="{token}"',
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
@@ -115,6 +116,15 @@ def check_status():
     db_id = get_info("DBID")
     title = get_info("Title") or "Item"
 
+    # Fallback: parse dbtype/dbid from ListItem.FolderPath or ListItem.FileNameAndPath if widget hides DBID
+    if not db_id or not db_id.isdigit():
+        path = get_info("FolderPath") or get_info("FileNameAndPath")
+        m = re.search(r"videodb://(?:movies|tvshows)/titles/(\d+)", path)
+        if m:
+            db_id = m.group(1)
+            if not db_type:
+                db_type = "tvshow" if "/tvshows/" in path else "movie"
+
     if db_type not in SUPPORTED_TYPES or not db_id or not db_id.isdigit():
         return
 
@@ -128,12 +138,15 @@ def check_status():
 
     try:
         item_info = jf_api_request(conn_info, f"/Users/{conn_info['user_id']}/Items/{jf_id}")
-        is_fav = bool(item_info.get("UserData", {}).get("IsFavorite", False))
+        user_data = item_info.get("UserData") or {}
+        is_fav = bool(user_data.get("IsFavorite", False))
         win.setProperty("Jellyfin.FavLabel", "Remove from Favorites" if is_fav else "Add to Favorites")
         win.setProperty("Jellyfin.FavIsFav", "true" if is_fav else "false")
         win.setProperty("Jellyfin.FavItemId", jf_id)
         win.setProperty("Jellyfin.FavTitle", title)
         win.setProperty("Jellyfin.FavReady", "true")
+        if xbmc.getCondVisibility("Window.IsActive(contextmenu)"):
+            xbmc.executebuiltin("SetFocus(9001)")
     except Exception as e:
         win.clearProperty(CACHE_PROP)
         xbmc.log(f"[context.jellyfin.favorite] Check status failed: {e}", xbmc.LOGERROR)
