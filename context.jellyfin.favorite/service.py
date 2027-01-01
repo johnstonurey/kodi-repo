@@ -4,18 +4,13 @@ import xbmcvfs
 
 KEYMAP_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <keymap>
-    <Home>
+    <global>
         <keyboard>
             <select mod="longpress">RunScript(context.jellyfin.favorite)</select>
             <enter mod="longpress">RunScript(context.jellyfin.favorite)</enter>
+            <return mod="longpress">RunScript(context.jellyfin.favorite)</return>
         </keyboard>
-    </Home>
-    <Videos>
-        <keyboard>
-            <select mod="longpress">RunScript(context.jellyfin.favorite)</select>
-            <enter mod="longpress">RunScript(context.jellyfin.favorite)</enter>
-        </keyboard>
-    </Videos>
+    </global>
 </keymap>
 """
 
@@ -24,7 +19,7 @@ def ensure_keymap():
     if not os.path.exists(keymap_dir):
         os.makedirs(keymap_dir, exist_ok=True)
     keymap_path = os.path.join(keymap_dir, "jellyfin_favorite.xml")
-    
+
     write_needed = True
     if os.path.exists(keymap_path):
         with open(keymap_path, "r", encoding="utf-8") as f:
