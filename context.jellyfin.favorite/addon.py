@@ -12,53 +12,39 @@ import xbmcvfs
 SUPPORTED_TYPES = ("movie", "tvshow", "episode")
 CACHE_PROP = "context.jellyfin.favorite.creds"
 
-def log_diag(msg):
-    xbmc.log(f"[JF-FAV-DIAG] {msg}", xbmc.LOGINFO)
+JF_TYPE_MAP = {
+    "movie": ("Movie", "movie"),
+    "tvshow": ("Series", "tvshow"),
+    "episode": ("Episode", "episode"),
+}
 
-def dump_diagnostics():
-    try:
-        cur_win = xbmcgui.getCurrentWindowId()
-        win_name = "Home" if cur_win == 10000 else ("Videos" if cur_win == 10025 else str(cur_win))
-        log_diag(f"=== DIAG4 === win={cur_win} ({win_name})")
 
-        # 1. Check Window(Home/Videos).ListItem and Window(Home/Videos).Container.ListItem
-        for base in ("ListItem", "Container.ListItem", f"Window({win_name}).ListItem", f"Window({win_name}).Container.ListItem"):
-            vals = {}
-            for f in ("DBID", "DBTYPE", "Label", "Title", "TVShowTitle", "Season", "Episode", "FolderPath", "FileNameAndPath", "Path"):
-                q = f"{base}.{f}"
-                v = xbmc.getInfoLabel(q).strip()
-                if v and v != q:
-                    vals[f] = v
-            if vals:
-                log_diag(f"DIAG4 [{base}]: {json.dumps(vals, ensure_ascii=False)}")
+def get_active_prefixes():
+    prefixes = ["Container.ListItem", "ListItem"]
+    cur_win = xbmcgui.getCurrentWindowId()
+    if cur_win == 10000:
+        home_win = xbmcgui.Window(10000)
+        widget_id = home_win.getProperty("fentastic.widget_rating_row").strip()
+        if widget_id and widget_id.isdigit():
+            prefixes.insert(0, f"Window(Home).Container({widget_id}).ListItem")
+    elif cur_win == 10025:
+        prefixes.extend(["Window(Videos).Container.ListItem", "Window(Videos).ListItem"])
+    return prefixes
 
-        # 2. Check Window(Home).Container(<id>) for non-echoing labels only
-        if cur_win == 10000:
-            skin_dir = xbmcvfs.translatePath("special://skin/xml/")
-            ids = set()
-            if os.path.exists(skin_dir):
-                for fname in os.listdir(skin_dir):
-                    if fname.endswith(".xml"):
-                        with open(os.path.join(skin_dir, fname), "r", encoding="utf-8", errors="ignore") as f:
-                            ids.update(int(m.group(1)) for m in re.finditer(r'id="(\d+)"', f.read()))
-            for cid in sorted(ids):
-                q = f"Window(Home).Container({cid}).ListItem.Label"
-                lbl = xbmc.getInfoLabel(q).strip()
-                if lbl and lbl != q:
-                    focus = xbmc.getCondVisibility(f"Window(Home).Control.HasFocus({cid})")
-                    dbid = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.DBID").strip()
-                    dbtype = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.DBTYPE").strip()
-                    fpath = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.FolderPath").strip()
-                    fnpath = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.FileNameAndPath").strip()
-                    log_diag(f"DIAG4 HOME_CONT id={cid} focus={focus} label={lbl!r} dbid={dbid!r} dbtype={dbtype!r} fpath={fpath!r} fnpath={fnpath!r}")
-    except Exception as e:
-        log_diag(f"DIAG4 error: {e}")
 
-def get_info(label):
-    val = xbmc.getInfoLabel(f"Container.ListItem.{label}").strip()
-    if not val:
-        val = xbmc.getInfoLabel(f"ListItem.{label}").strip()
-    return val
+def get_item_metadata():
+    fields = ("DBID", "DBTYPE", "Title", "Label", "FolderPath", "FileNameAndPath", "Path")
+    for pfx in get_active_prefixes():
+        data = {}
+        for f in fields:
+            q = f"{pfx}.{f}"
+            val = xbmc.getInfoLabel(q).strip()
+            if val and val != q:
+                data[f] = val
+        if data.get("DBID") or data.get("Label") or data.get("Title") or data.get("FileNameAndPath") or data.get("FolderPath"):
+            return data
+    return {}
+
 
 def get_jellyfin_connection():
     win = xbmcgui.Window(10000)
@@ -96,18 +82,8 @@ def get_jellyfin_connection():
         xbmc.log(f"[context.jellyfin.favorite] Failed reading data.json: {e}", xbmc.LOGERROR)
     return None
 
-def get_jellyfin_item_id(kodi_db_id, media_type, path):
-    if path and "plugin.video.jellyfin" in path:
-        if "?" in path:
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
-            for key in ("id", "item_id", "itemid", "jellyfin_id"):
-                vals = qs.get(key)
-                if vals and re.fullmatch(r"[0-9a-fA-F]{32}", vals[0]):
-                    return vals[0]
-        m = re.search(r"([0-9a-fA-F]{32})", path)
-        if m:
-            return m.group(1)
 
+def lookup_db_jellyfin_id(kodi_db_id, media_type):
     if not kodi_db_id or not kodi_db_id.isdigit():
         return None
 
@@ -115,29 +91,18 @@ def get_jellyfin_item_id(kodi_db_id, media_type, path):
     if not os.path.exists(jf_db):
         return None
 
-    jf_type_map = {
-        "movie": ("Movie", "movie"),
-        "tvshow": ("Series", "tvshow"),
-        "episode": ("Episode", "episode"),
-    }
-    target_types = jf_type_map.get(media_type, ())
-
+    target_types = JF_TYPE_MAP.get(media_type, ())
     try:
         conn = sqlite3.connect(jf_db)
         cur = conn.cursor()
-        cur.execute("PRAGMA table_info(jellyfin)")
-        cols = [r[1] for r in cur.fetchall()]
-        type_col = "media_type" if "media_type" in cols else ("kodi_type" if "kodi_type" in cols else None)
-
-        if type_col and target_types:
+        if target_types:
             placeholders = ",".join("?" for _ in target_types)
             cur.execute(
-                f"SELECT jellyfin_id FROM jellyfin WHERE kodi_id = ? AND {type_col} IN ({placeholders})",
-                (int(kodi_db_id), *target_types),
+                f"SELECT jellyfin_id FROM jellyfin WHERE kodi_id = ? AND (media_type IN ({placeholders}) OR jellyfin_type IN ({placeholders}))",
+                (int(kodi_db_id), *target_types, *target_types),
             )
         else:
             cur.execute("SELECT jellyfin_id FROM jellyfin WHERE kodi_id = ?", (int(kodi_db_id),))
-
         row = cur.fetchone()
         conn.close()
         return row[0] if row else None
@@ -145,11 +110,40 @@ def get_jellyfin_item_id(kodi_db_id, media_type, path):
         xbmc.log(f"[context.jellyfin.favorite] DB lookup error: {e}", xbmc.LOGERROR)
         return None
 
+
+def extract_plugin_jellyfin_id(path):
+    if not path or "plugin.video.jellyfin" not in path:
+        return None
+    if "?" in path:
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
+        for key in ("id", "item_id", "itemid", "jellyfin_id"):
+            vals = qs.get(key)
+            if vals and re.fullmatch(r"[0-9a-fA-F]{32}", vals[0]):
+                return vals[0]
+    # Use the last 32-char hex segment in plugin://plugin.video.jellyfin/<view_id>/<item_id>/
+    matches = re.findall(r"([0-9a-fA-F]{32})", path)
+    return matches[-1] if matches else None
+
+
+def get_jellyfin_item_id(kodi_db_id, media_type, paths):
+    # 1. Prefer verified jellyfin.db lookup by (kodi_id, media_type)
+    jf_id = lookup_db_jellyfin_id(kodi_db_id, media_type)
+    if jf_id:
+        return jf_id
+
+    # 2. Fallback to plugin:// URL extraction (last 32-char ID, avoiding library view_id)
+    for p in paths:
+        jf_id = extract_plugin_jellyfin_id(p)
+        if jf_id:
+            return jf_id
+    return None
+
+
 def jf_api_request(conn_info, endpoint, method="GET"):
     url = f"{conn_info['url']}{endpoint}"
     token = conn_info["token"]
     headers = {
-        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.3.9", Token="{token}"',
+        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.4.0", Token="{token}"',
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
@@ -158,6 +152,7 @@ def jf_api_request(conn_info, endpoint, method="GET"):
         body = resp.read().decode("utf-8")
         return json.loads(body) if body else {}
 
+
 def clear_state(win):
     win.clearProperty("Jellyfin.FavReady")
     win.clearProperty("Jellyfin.FavLabel")
@@ -165,37 +160,46 @@ def clear_state(win):
     win.clearProperty("Jellyfin.FavItemId")
     win.clearProperty("Jellyfin.FavTitle")
 
+
 def check_status():
-    dump_diagnostics()
     win = xbmcgui.Window(10000)
     clear_state(win)
 
-    db_type = get_info("DBTYPE").lower()
-    db_id = get_info("DBID")
-    title = get_info("Title") or get_info("Label") or "Item"
-    path = get_info("FolderPath") or get_info("FileNameAndPath")
+    meta = get_item_metadata()
+    if not meta:
+        return
+
+    db_type = meta.get("DBTYPE", "").lower()
+    db_id = meta.get("DBID", "")
+    title = meta.get("Title") or meta.get("Label") or "Item"
+    paths = [meta.get("FolderPath", ""), meta.get("FileNameAndPath", ""), meta.get("Path", "")]
 
     if not db_id or not db_id.isdigit():
-        m = re.search(r"videodb://(?:movies|tvshows)/titles/(\d+)", path)
-        if m:
-            db_id = m.group(1)
-            if not db_type:
-                db_type = "tvshow" if "/tvshows/" in path else "movie"
+        for p in paths:
+            m = re.search(r"videodb://(?:movies|tvshows)/titles/(\d+)", p)
+            if m:
+                db_id = m.group(1)
+                if not db_type:
+                    db_type = "tvshow" if "/tvshows/" in p else "movie"
+                break
 
-    if db_type not in SUPPORTED_TYPES and "plugin.video.jellyfin" not in path:
+    has_jf_path = any("plugin.video.jellyfin" in p for p in paths if p)
+    if db_type not in SUPPORTED_TYPES and not has_jf_path:
         return
 
     conn_info = get_jellyfin_connection()
     if not conn_info:
         return
 
-    jf_id = get_jellyfin_item_id(db_id, db_type, path)
+    jf_id = get_jellyfin_item_id(db_id, db_type, paths)
     if not jf_id:
         return
 
     try:
         item_info = jf_api_request(conn_info, f"/Users/{conn_info['user_id']}/Items/{jf_id}")
-        user_data = item_info.get("UserData") or {}
+        user_data = item_info.get("UserData")
+        if user_data is None:
+            return
         is_fav = bool(user_data.get("IsFavorite", False))
         win.setProperty("Jellyfin.FavLabel", "Remove from Favorites" if is_fav else "Add to Favorites")
         win.setProperty("Jellyfin.FavIsFav", "true" if is_fav else "false")
@@ -207,6 +211,7 @@ def check_status():
     except Exception as e:
         win.clearProperty(CACHE_PROP)
         xbmc.log(f"[context.jellyfin.favorite] Check status failed: {e}", xbmc.LOGERROR)
+
 
 def toggle_status():
     win = xbmcgui.Window(10000)
@@ -227,6 +232,7 @@ def toggle_status():
         xbmcgui.Dialog().notification("Jellyfin", f"Toggle failed: {e}", xbmcgui.NOTIFICATION_ERROR, 3000)
     finally:
         clear_state(win)
+
 
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "check"

@@ -1,180 +1,159 @@
-import copy
 import os
-import xml.etree.ElementTree as ET
+import re
 import xbmc
 import xbmcgui
 import xbmcvfs
 
-PATCH_MARKER = "9001"
-PATCH_TAG = "jf_fav_patch_v134"
-OLD_KEYMAP = "special://profile/keymaps/jellyfin_favorite.xml"
+PATCH_TAG = "jf_fav_patch_v141"
 
-def notify(msg):
-    xbmc.log(f"[context.jellyfin.favorite] {msg}", xbmc.LOGINFO)
-    xbmcgui.Dialog().notification("JF Fav Patcher", msg, xbmcgui.NOTIFICATION_INFO, 3500)
-
-def cleanup_old_keymap():
-    path = xbmcvfs.translatePath(OLD_KEYMAP)
-    if os.path.exists(path):
-        try:
-            os.remove(path)
-            xbmc.executebuiltin("Action(reloadkeymaps)")
-        except Exception as e:
-            xbmc.log(f"[context.jellyfin.favorite] Keymap cleanup error: {e}", xbmc.LOGERROR)
 
 def find_dialog_xml():
-    skin_id = xbmc.getSkinDir()
     candidates = [
-        xbmcvfs.translatePath(f"special://home/addons/{skin_id}/xml/DialogContextMenu.xml"),
-        xbmcvfs.translatePath(f"special://home/addons/{skin_id}/1080i/DialogContextMenu.xml"),
         xbmcvfs.translatePath("special://skin/xml/DialogContextMenu.xml"),
-        xbmcvfs.translatePath("special://skin/1080i/DialogContextMenu.xml"),
+        xbmcvfs.translatePath("special://home/addons/skin.fentastic/xml/DialogContextMenu.xml"),
+        xbmcvfs.translatePath("special://home/addons/skin.fentastic.plus/xml/DialogContextMenu.xml"),
     ]
-    for c in candidates:
-        if os.path.isfile(c):
-            return c
+    for path in candidates:
+        if path and os.path.exists(path):
+            return path
     return None
 
-def is_tainted(xml_text):
-    markers = ("9001", "jf_fav_wrapper", "jf_fav_slide", "jf_fav_patch", "context.jellyfin.favorite")
-    return any(m in xml_text for m in markers)
 
-def get_clean_source(xml_path):
-    skin_id = xbmc.getSkinDir()
-    addon_data_dir = xbmcvfs.translatePath("special://profile/addon_data/context.jellyfin.favorite/")
-    os.makedirs(addon_data_dir, exist_ok=True)
-    safe_bak = os.path.join(addon_data_dir, f"{skin_id}_DialogContextMenu.xml.bak")
-
-    # Remove any legacy .jf_bak inside the skin folder
-    legacy_bak = xml_path + ".jf_bak"
-    if os.path.exists(legacy_bak):
-        try:
-            os.remove(legacy_bak)
-        except Exception:
-            pass
-
-    with open(xml_path, "r", encoding="utf-8") as f:
-        live_raw = f.read()
-
-    # If live XML is clean (e.g. fresh skin install), refresh our safe backup from it
-    if not is_tainted(live_raw):
-        with open(safe_bak, "w", encoding="utf-8") as f:
-            f.write(live_raw)
-        return live_raw
-
-    # Otherwise restore from safe backup if untainted
-    if os.path.exists(safe_bak):
-        with open(safe_bak, "r", encoding="utf-8") as f:
-            bak_raw = f.read()
-        if not is_tainted(bak_raw):
-            return bak_raw
-
-    return None
-
-def patch_active_skin():
+def patch_dialog_xml():
     xml_path = find_dialog_xml()
-    if not xml_path or not os.access(xml_path, os.W_OK):
+    if not xml_path:
         return False
 
     try:
         with open(xml_path, "r", encoding="utf-8") as f:
             current_raw = f.read()
-        if PATCH_TAG in current_raw:
-            return False
-
-        clean_raw = get_clean_source(xml_path)
-        if not clean_raw:
-            notify("Please reinstall skin once so a clean DialogContextMenu.xml can be backed up.")
-            return False
-
-        root = ET.fromstring(clean_raw)
-        tree = ET.ElementTree(root)
-
-        onload_el = ET.Element("onload")
-        onload_el.text = "RunScript(context.jellyfin.favorite,check)"
-        root.insert(0, onload_el)
-
-        parent_map = {child: parent for parent in root.iter() for child in parent}
-        list_ctrl = None
-        btn_1000 = None
-        for ctrl in root.iter("control"):
-            cid = ctrl.attrib.get("id")
-            if cid == "996":
-                list_ctrl = ctrl
-            elif cid == "1000":
-                btn_1000 = ctrl
-
-        if list_ctrl is None:
-            notify("No id=996 found in DialogContextMenu.xml")
-            return False
-
-        container = parent_map[list_ctrl]
-        orig_top = (list_ctrl.findtext("top") or "100").strip()
-        btn_height = "65"
-        if btn_1000 is not None and btn_1000.findtext("height"):
-            btn_height = btn_1000.findtext("height").strip()
-
-        if btn_1000 is not None:
-            fav_btn = copy.deepcopy(btn_1000)
-            fav_btn.attrib["id"] = PATCH_MARKER
-            for tag in ("top", "label", "label2", "onclick", "visible", "onup", "ondown"):
-                for old in fav_btn.findall(tag):
-                    fav_btn.remove(old)
-
-            hide_cond = "!String.IsEqual(Control.GetLabel(1000),$LOCALIZE[14076]) + !String.IsEqual(Control.GetLabel(1000),$LOCALIZE[14077])"
-            existing_vis = btn_1000.find("visible")
-            if existing_vis is not None and (existing_vis.text or "").strip():
-                existing_vis.text = f"({existing_vis.text.strip()}) + ({hide_cond})"
-            else:
-                ET.SubElement(btn_1000, "visible").text = hide_cond
-        else:
-            fav_btn = ET.Element("control", {"type": "button", "id": PATCH_MARKER})
-            ET.SubElement(fav_btn, "left").text = "25"
-            ET.SubElement(fav_btn, "width").text = "400"
-            ET.SubElement(fav_btn, "height").text = btn_height
-            ET.SubElement(fav_btn, "align").text = "center"
-
-        ET.SubElement(fav_btn, "description").text = PATCH_TAG
-        ET.SubElement(fav_btn, "top").text = orig_top
-        ET.SubElement(fav_btn, "label").text = "$INFO[Window(Home).Property(Jellyfin.FavLabel)]"
-        ET.SubElement(fav_btn, "onclick").text = "Dialog.Close(contextmenu)"
-        ET.SubElement(fav_btn, "onclick").text = "RunScript(context.jellyfin.favorite,toggle)"
-        ET.SubElement(fav_btn, "visible").text = "String.IsEqual(Window(Home).Property(Jellyfin.FavReady),true)"
-        ET.SubElement(fav_btn, "ondown").text = "996"
-
-        anim = ET.SubElement(list_ctrl, "animation", {
-            "effect": "slide",
-            "end": f"0,{btn_height}",
-            "time": "0",
-            "condition": "String.IsEqual(Window(Home).Property(Jellyfin.FavReady),true)",
-        })
-        anim.text = "Conditional"
-        ET.SubElement(list_ctrl, "onup").text = PATCH_MARKER
-        ET.SubElement(list_ctrl, "onfocus", {
-            "condition": "String.IsEqual(Window(Home).Property(Jellyfin.FavReady),true)"
-        }).text = f"SetFocus({PATCH_MARKER})"
-
-        idx = list(container).index(list_ctrl)
-        container.insert(idx, fav_btn)
-
-        ET.indent(tree, space="    ")
-        tree.write(xml_path, encoding="utf-8", xml_declaration=True)
-        notify("Patched DialogContextMenu.xml (v1.3.0)! Restart Kodi once.")
-        return True
     except Exception as e:
-        notify(f"Patch error: {e}")
+        xbmc.log(f"[JF Fav Patcher] Read error: {e}", xbmc.LOGERROR)
         return False
 
-if __name__ == "__main__":
-    cleanup_old_keymap()
-    patch_active_skin()
+    if PATCH_TAG in current_raw:
+        return False
 
-    monitor = xbmc.Monitor()
-    last_skin = xbmc.getSkinDir()
-    while not monitor.abortRequested():
-        if monitor.waitForAbort(10):
-            break
-        cur_skin = xbmc.getSkinDir()
-        if cur_skin != last_skin:
-            last_skin = cur_skin
-            patch_active_skin()
+    backup_path = xml_path + ".jffav.bak"
+    if os.path.exists(backup_path):
+        try:
+            with open(backup_path, "r", encoding="utf-8") as f:
+                raw = f.read()
+        except Exception:
+            raw = current_raw
+    else:
+        raw = current_raw
+        try:
+            with open(backup_path, "w", encoding="utf-8") as f:
+                f.write(raw)
+        except Exception as e:
+            xbmc.log(f"[JF Fav Patcher] Backup write error: {e}", xbmc.LOGERROR)
+
+    modified = raw
+
+    # 1. Trigger check_status() on dialog load
+    if "<onload>" not in modified:
+        modified = re.sub(
+            r"(<window[^>]*>)",
+            r"\1\n\t<onload>RunScript(context.jellyfin.favorite,check)</onload>",
+            modified,
+            count=1,
+        )
+
+    # 2. Expand background height from 455 -> 520 when Jellyfin.FavReady is active so row #1 never overflows the bottom
+    bg_block = (
+        '<control type="group">\n'
+        '\t\t\t<visible>String.IsEmpty(Window(Home).Property(Jellyfin.FavReady))</visible>\n'
+        '\t\t\t<include content="DialogBackgroundCommons">\n'
+        '\t\t\t\t<param name="width" value="530" />\n'
+        '\t\t\t\t<param name="height" value="455" />\n'
+        '\t\t\t\t<param name="header_label" value="$LOCALIZE[31001]" />\n'
+        '\t\t\t\t<param name="header_id" value="2" />\n'
+        '\t\t\t</include>\n'
+        '\t\t</control>\n'
+        '\t\t<control type="group">\n'
+        '\t\t\t<visible>!String.IsEmpty(Window(Home).Property(Jellyfin.FavReady))</visible>\n'
+        '\t\t\t<include content="DialogBackgroundCommons">\n'
+        '\t\t\t\t<param name="width" value="530" />\n'
+        '\t\t\t\t<param name="height" value="520" />\n'
+        '\t\t\t\t<param name="header_label" value="$LOCALIZE[31001]" />\n'
+        '\t\t\t\t<param name="header_id" value="2" />\n'
+        '\t\t\t</include>\n'
+        '\t\t</control>'
+    )
+    modified = re.sub(
+        r'<include content="DialogBackgroundCommons">.*?</include>',
+        bg_block,
+        modified,
+        count=1,
+        flags=re.DOTALL,
+    )
+
+    # 3. Inject custom row #1 button (9001) and slide grouplist 996 down by 65px when ready
+    button_9001 = (
+        f'<!-- {PATCH_TAG} -->\n'
+        '\t\t<control type="button" id="9001">\n'
+        '\t\t\t<left>0</left>\n'
+        '\t\t\t<top>65</top>\n'
+        '\t\t\t<width>530</width>\n'
+        '\t\t\t<height>65</height>\n'
+        '\t\t\t<font>font13</font>\n'
+        '\t\t\t<align>center</align>\n'
+        '\t\t\t<aligny>center</aligny>\n'
+        '\t\t\t<textoffsetx>20</textoffsetx>\n'
+        '\t\t\t<textcolor>grey</textcolor>\n'
+        '\t\t\t<focusedcolor>white</focusedcolor>\n'
+        '\t\t\t<texturefocus colordiffuse="button_focus">lists/focus.png</texturefocus>\n'
+        '\t\t\t<texturenofocus />\n'
+        '\t\t\t<pulseonselect>false</pulseonselect>\n'
+        '\t\t\t<label>$INFO[Window(Home).Property(Jellyfin.FavLabel)]</label>\n'
+        '\t\t\t<ondown>996</ondown>\n'
+        '\t\t\t<onup>996</onup>\n'
+        '\t\t\t<onclick>RunScript(context.jellyfin.favorite,toggle)</onclick>\n'
+        '\t\t\t<onclick>Dialog.Close(contextmenu)</onclick>\n'
+        '\t\t\t<visible>!String.IsEmpty(Window(Home).Property(Jellyfin.FavReady))</visible>\n'
+        '\t\t</control>\n'
+        '\t\t<control type="grouplist" id="996">\n'
+        '\t\t\t<animation effect="slide" start="0,0" end="0,65" time="0" condition="!String.IsEmpty(Window(Home).Property(Jellyfin.FavReady))">Conditional</animation>'
+    )
+    modified = modified.replace('<control type="grouplist" id="996">', button_9001, 1)
+
+    # 4. Suppress duplicate native Kodi ("favourites") and plugin.video.jellyfin ("favorites") items on button 1000
+    hide_cond = (
+        '\t\t\t\t<visible>![!String.IsEmpty(Window(Home).Property(Jellyfin.FavReady)) + '
+        '[String.IsEqual(Control.GetLabel(1000),$LOCALIZE[14076]) | '
+        'String.IsEqual(Control.GetLabel(1000),$LOCALIZE[14077]) | '
+        'String.IsEqual(Control.GetLabel(1000),Add to favorites) | '
+        'String.IsEqual(Control.GetLabel(1000),Remove from favorites)]]</visible>\n'
+        '\t\t\t</control>'
+    )
+    modified = re.sub(
+        r'(<control type="button" id="1000">.*?)</control>',
+        r"\1" + hide_cond,
+        modified,
+        count=1,
+        flags=re.DOTALL,
+    )
+
+    if modified != current_raw:
+        try:
+            with open(xml_path, "w", encoding="utf-8") as f:
+                f.write(modified)
+            xbmc.log(f"[JF Fav Patcher] Successfully patched {xml_path} ({PATCH_TAG})", xbmc.LOGINFO)
+            return True
+        except Exception as e:
+            xbmc.log(f"[JF Fav Patcher] Write error: {e}", xbmc.LOGERROR)
+    return False
+
+
+class SkinMonitor(xbmc.Monitor):
+    def onNotification(self, sender, method, data):
+        if method in ("GUI.OnScreensaverDeactivated", "System.OnWake"):
+            patch_dialog_xml()
+
+
+if __name__ == "__main__":
+    monitor = SkinMonitor()
+    if patch_dialog_xml():
+        xbmc.executebuiltin("ReloadSkin()")
+    monitor.waitForAbort()
