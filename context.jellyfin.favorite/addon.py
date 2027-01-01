@@ -114,7 +114,7 @@ def jf_api_request(conn_info, endpoint, method="GET"):
     url = f"{conn_info['url']}{endpoint}"
     token = conn_info["token"]
     headers = {
-        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="2.0.1", Token="{token}"',
+        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="2.0.2", Token="{token}"',
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
@@ -134,19 +134,26 @@ def check_status():
     win = xbmcgui.Window(10000)
     clear_state(win)
 
-    # Skip native Jellyfin add-on directories where plugin.video.jellyfin already injects Add/Remove to favorites
-    folder_path = xbmc.getInfoLabel("Container.FolderPath").strip()
-    if folder_path.startswith("plugin://plugin.video.jellyfin"):
-        return
-
+    cur_win = xbmcgui.getCurrentWindowId()
+    widget_id = win.getProperty("fentastic.widget_rating_row").strip()
     meta = get_item_metadata()
-    if not meta:
+
+    paths = [
+        xbmc.getInfoLabel("Container.FolderPath").strip(),
+        meta.get("FolderPath", ""),
+        meta.get("FileNameAndPath", ""),
+        meta.get("Path", ""),
+    ]
+
+    is_videodb = any(p.startswith("videodb://") for p in paths if p)
+    is_jf_addon_list = any(p.startswith("plugin://plugin.video.jellyfin") for p in paths if p) and not is_videodb
+    if is_jf_addon_list:
+        xbmc.log(f"[JF-FAV-TRACE] skipped native JF list: win={cur_win} paths={paths}", xbmc.LOGINFO)
         return
 
     db_type = meta.get("DBTYPE", "").lower()
     db_id = meta.get("DBID", "")
     title = meta.get("Title") or meta.get("Label") or "Item"
-    paths = [meta.get("FolderPath", ""), meta.get("FileNameAndPath", ""), meta.get("Path", "")]
 
     if not db_id or not db_id.isdigit():
         for p in paths:
@@ -157,14 +164,15 @@ def check_status():
                     db_type = "tvshow" if "/tvshows/" in p else "movie"
                 break
 
-    if db_type not in SUPPORTED_TYPES:
+    jf_id, is_fav = lookup_db_item(db_id, db_type) if (db_id and db_type in SUPPORTED_TYPES) else (None, None)
+    xbmc.log(
+        f"[JF-FAV-TRACE] win={cur_win} widget_id={widget_id!r} db_type={db_type!r} db_id={db_id!r} title={title!r} -> jf_id={jf_id!r} is_fav={is_fav!r}",
+        xbmc.LOGINFO,
+    )
+
+    if db_type not in SUPPORTED_TYPES or not jf_id:
         return
 
-    jf_id, is_fav = lookup_db_item(db_id, db_type)
-    if not jf_id:
-        return
-
-    # Fallback to REST API only if checksum JSON didn't already contain IsFavorite
     if is_fav is None:
         conn_info = get_jellyfin_connection()
         if not conn_info:
