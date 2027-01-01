@@ -7,6 +7,7 @@ import xbmcgui
 import xbmcvfs
 
 SUPPORTED_TYPES = ("movie", "tvshow", "episode")
+CACHE_PROP = "context.jellyfin.favorite.creds"
 
 def get_info(label):
     val = xbmc.getInfoLabel(f"Container.ListItem.{label}").strip()
@@ -15,36 +16,37 @@ def get_info(label):
     return val
 
 def get_jellyfin_connection():
-    """Read active Jellyfin server URL, UserId, and AccessToken from plugin.video.jellyfin."""
-    jf_data_dir = xbmcvfs.translatePath("special://profile/addon_data/plugin.video.jellyfin/")
-    if not os.path.exists(jf_data_dir):
+    """Read Jellyfin server credentials from data.json once and cache in Window(Home) RAM."""
+    win = xbmcgui.Window(10000)
+    cached = win.getProperty(CACHE_PROP)
+    if cached:
+        try:
+            return json.loads(cached)
+        except Exception:
+            pass
+
+    data_path = xbmcvfs.translatePath("special://profile/addon_data/plugin.video.jellyfin/data.json")
+    if not os.path.exists(data_path):
         return None
 
-    for fname in os.listdir(jf_data_dir):
-        if fname.endswith(".json"):
-            fpath = os.path.join(jf_data_dir, fname)
-            try:
-                with open(fpath, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                servers = data.get("Servers", [])
-                for srv in servers:
-                    token = srv.get("AccessToken")
-                    user_id = srv.get("UserId")
-                    addr = srv.get("ManualAddress") or srv.get("LocalAddress") or srv.get("RemoteAddress")
-                    if token and user_id and addr:
-                        return {
-                            "url": addr.rstrip("/"),
-                            "user_id": user_id,
-                            "token": token,
-                        }
-            except Exception:
-                continue
+    try:
+        with open(data_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        srv = data.get("Servers", [{}])[0]
+        addr = srv.get("address") or srv.get("ManualAddress") or srv.get("LocalAddress")
+        user_id = srv.get("UserId")
+        token = srv.get("AccessToken")
+        if addr and user_id and token:
+            creds = {"url": addr.rstrip("/"), "user_id": user_id, "token": token}
+            win.setProperty(CACHE_PROP, json.dumps(creds))
+            return creds
+    except Exception as e:
+        xbmc.log(f"[context.jellyfin.favorite] Failed reading data.json: {e}", xbmc.LOGERROR)
     return None
 
 def get_jellyfin_item_id(kodi_db_id, media_type):
     """Translate Kodi DBID + media_type into a Jellyfin ItemId via jellyfin.db."""
-    db_dir = xbmcvfs.translatePath("special://database/")
-    jf_db = os.path.join(db_dir, "jellyfin.db")
+    jf_db = os.path.join(xbmcvfs.translatePath("special://database/"), "jellyfin.db")
     if not os.path.exists(jf_db):
         return None
 
@@ -89,10 +91,11 @@ def jf_api_request(conn_info, endpoint, method="GET"):
         body = resp.read().decode("utf-8")
         return json.loads(body) if body else {}
 
-def open_native_context_menu(reason=""):
+def open_native_context_menu(reason="", notify=False):
     if reason:
         xbmc.log(f"[context.jellyfin.favorite] Fallback to native menu: {reason}", xbmc.LOGINFO)
-        xbmcgui.Dialog().notification("JF Fav Debug", reason, xbmcgui.NOTIFICATION_INFO, 2500)
+        if notify:
+            xbmcgui.Dialog().notification("JF Fav Debug", reason, xbmcgui.NOTIFICATION_INFO, 3000)
     xbmc.executebuiltin("Action(ContextMenu)")
 
 def main():
@@ -101,24 +104,25 @@ def main():
     title = get_info("Title") or "Item"
 
     if db_type not in SUPPORTED_TYPES or not db_id or not db_id.isdigit():
-        open_native_context_menu(f"Non-media: type='{db_type}' id='{db_id}'")
+        open_native_context_menu()
         return
 
     conn_info = get_jellyfin_connection()
     if not conn_info:
-        open_native_context_menu("No Jellyfin token found")
+        open_native_context_menu("data.json missing or incomplete", notify=True)
         return
 
     jf_id = get_jellyfin_item_id(db_id, db_type)
     if not jf_id:
-        open_native_context_menu(f"No JF ID for {db_type}:{db_id}")
+        open_native_context_menu(f"No JF ID for {db_type}:{db_id}", notify=True)
         return
 
     try:
         item_info = jf_api_request(conn_info, f"/Users/{conn_info['user_id']}/Items/{jf_id}")
         is_fav = bool(item_info.get("UserData", {}).get("IsFavorite", False))
     except Exception as e:
-        open_native_context_menu(f"API error: {e}")
+        xbmcgui.Window(10000).clearProperty(CACHE_PROP)
+        open_native_context_menu(f"API error: {e}", notify=True)
         return
 
     fav_label = "Remove from Favorites" if is_fav else "Add to Favorites"
