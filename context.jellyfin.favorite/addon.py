@@ -54,6 +54,12 @@ def get_jellyfin_connection():
     return None
 
 def get_jellyfin_item_id(kodi_db_id, media_type):
+    # 1. Check if ListItem already carries a Jellyfin ID property or UniqueID
+    for prop in ("Property(jellyfin_id)", "Property(jellyfinid)", "UniqueID(jellyfin)", "UniqueID(emby)"):
+        direct_id = get_info(prop)
+        if direct_id and len(direct_id) >= 16:
+            return direct_id
+
     jf_db = os.path.join(xbmcvfs.translatePath("special://database/"), "jellyfin.db")
     if not os.path.exists(jf_db):
         return None
@@ -72,7 +78,7 @@ def get_jellyfin_item_id(kodi_db_id, media_type):
         cols = [r[1] for r in cur.fetchall()]
         type_col = "media_type" if "media_type" in cols else ("kodi_type" if "kodi_type" in cols else None)
 
-        if type_col:
+        if type_col and target_types:
             placeholders = ",".join("?" for _ in target_types)
             cur.execute(
                 f"SELECT jellyfin_id FROM jellyfin WHERE kodi_id = ? AND {type_col} IN ({placeholders})",
@@ -92,7 +98,7 @@ def jf_api_request(conn_info, endpoint, method="GET"):
     url = f"{conn_info['url']}{endpoint}"
     token = conn_info["token"]
     headers = {
-        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.2.3", Token="{token}"',
+        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.2.4", Token="{token}"',
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
@@ -108,6 +114,10 @@ def clear_state(win):
     win.clearProperty("Jellyfin.FavItemId")
     win.clearProperty("Jellyfin.FavTitle")
 
+def debug_toast(msg):
+    xbmc.log(f"[context.jellyfin.favorite] {msg}", xbmc.LOGINFO)
+    xbmcgui.Dialog().notification("JF Fav Debug", msg, xbmcgui.NOTIFICATION_INFO, 3500)
+
 def check_status():
     win = xbmcgui.Window(10000)
     clear_state(win)
@@ -115,10 +125,9 @@ def check_status():
     db_type = get_info("DBTYPE").lower()
     db_id = get_info("DBID")
     title = get_info("Title") or "Item"
+    path = get_info("FolderPath") or get_info("FileNameAndPath")
 
-    # Fallback: parse dbtype/dbid from ListItem.FolderPath or ListItem.FileNameAndPath if widget hides DBID
     if not db_id or not db_id.isdigit():
-        path = get_info("FolderPath") or get_info("FileNameAndPath")
         m = re.search(r"videodb://(?:movies|tvshows)/titles/(\d+)", path)
         if m:
             db_id = m.group(1)
@@ -126,14 +135,17 @@ def check_status():
                 db_type = "tvshow" if "/tvshows/" in path else "movie"
 
     if db_type not in SUPPORTED_TYPES or not db_id or not db_id.isdigit():
+        debug_toast(f"Skip: type='{db_type}' id='{db_id}'")
         return
 
     conn_info = get_jellyfin_connection()
     if not conn_info:
+        debug_toast("No Jellyfin creds")
         return
 
     jf_id = get_jellyfin_item_id(db_id, db_type)
     if not jf_id:
+        debug_toast(f"No JF ID for {db_type}:{db_id}")
         return
 
     try:
@@ -149,7 +161,7 @@ def check_status():
             xbmc.executebuiltin("SetFocus(9001)")
     except Exception as e:
         win.clearProperty(CACHE_PROP)
-        xbmc.log(f"[context.jellyfin.favorite] Check status failed: {e}", xbmc.LOGERROR)
+        debug_toast(f"API err: {e}")
 
 def toggle_status():
     win = xbmcgui.Window(10000)
