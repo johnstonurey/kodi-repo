@@ -8,6 +8,11 @@ import xbmcvfs
 
 SUPPORTED_TYPES = ("movie", "tvshow", "episode")
 
+def get_info(label):
+    val = xbmc.getInfoLabel(f"Container.ListItem.{label}").strip()
+    if not val:
+        val = xbmc.getInfoLabel(f"ListItem.{label}").strip()
+    return val
 
 def get_jellyfin_connection():
     """Read active Jellyfin server URL, UserId, and AccessToken from plugin.video.jellyfin."""
@@ -36,7 +41,6 @@ def get_jellyfin_connection():
                 continue
     return None
 
-
 def get_jellyfin_item_id(kodi_db_id, media_type):
     """Translate Kodi DBID + media_type into a Jellyfin ItemId via jellyfin.db."""
     db_dir = xbmcvfs.translatePath("special://database/")
@@ -45,19 +49,28 @@ def get_jellyfin_item_id(kodi_db_id, media_type):
         return None
 
     jf_type_map = {
-        "movie": "Movie",
-        "tvshow": "Series",
-        "episode": "Episode",
+        "movie": ("Movie", "movie"),
+        "tvshow": ("Series", "tvshow"),
+        "episode": ("Episode", "episode"),
     }
-    target_type = jf_type_map.get(media_type)
+    target_types = jf_type_map.get(media_type, ())
 
     try:
         conn = sqlite3.connect(jf_db)
         cur = conn.cursor()
-        cur.execute(
-            "SELECT jellyfin_id FROM jellyfin WHERE kodi_id = ? AND media_type = ?",
-            (int(kodi_db_id), target_type),
-        )
+        cur.execute("PRAGMA table_info(jellyfin)")
+        cols = [r[1] for r in cur.fetchall()]
+        type_col = "media_type" if "media_type" in cols else ("kodi_type" if "kodi_type" in cols else None)
+
+        if type_col:
+            placeholders = ",".join("?" for _ in target_types)
+            cur.execute(
+                f"SELECT jellyfin_id FROM jellyfin WHERE kodi_id = ? AND {type_col} IN ({placeholders})",
+                (int(kodi_db_id), *target_types),
+            )
+        else:
+            cur.execute("SELECT jellyfin_id FROM jellyfin WHERE kodi_id = ?", (int(kodi_db_id),))
+
         row = cur.fetchone()
         conn.close()
         return row[0] if row else None
@@ -65,9 +78,7 @@ def get_jellyfin_item_id(kodi_db_id, media_type):
         xbmc.log(f"[context.jellyfin.favorite] DB lookup error: {e}", xbmc.LOGERROR)
         return None
 
-
 def jf_api_request(conn_info, endpoint, method="GET"):
-    """Perform an authenticated HTTP request against the Jellyfin server."""
     url = f"{conn_info['url']}{endpoint}"
     headers = {
         "X-Emby-Token": conn_info["token"],
@@ -78,35 +89,36 @@ def jf_api_request(conn_info, endpoint, method="GET"):
         body = resp.read().decode("utf-8")
         return json.loads(body) if body else {}
 
-
-def open_native_context_menu():
+def open_native_context_menu(reason=""):
+    if reason:
+        xbmc.log(f"[context.jellyfin.favorite] Fallback to native menu: {reason}", xbmc.LOGINFO)
+        xbmcgui.Dialog().notification("JF Fav Debug", reason, xbmcgui.NOTIFICATION_INFO, 2500)
     xbmc.executebuiltin("Action(ContextMenu)")
 
-
 def main():
-    db_type = xbmc.getInfoLabel("ListItem.DBTYPE").strip().lower()
-    db_id = xbmc.getInfoLabel("ListItem.DBID").strip()
-    title = xbmc.getInfoLabel("ListItem.Title").strip() or "Item"
+    db_type = get_info("DBTYPE").lower()
+    db_id = get_info("DBID")
+    title = get_info("Title") or "Item"
 
-    # Fallback immediately to native context menu for non-library items
     if db_type not in SUPPORTED_TYPES or not db_id or not db_id.isdigit():
-        open_native_context_menu()
+        open_native_context_menu(f"Non-media: type='{db_type}' id='{db_id}'")
         return
 
     conn_info = get_jellyfin_connection()
-    jf_id = get_jellyfin_item_id(db_id, db_type)
+    if not conn_info:
+        open_native_context_menu("No Jellyfin token found")
+        return
 
-    # If Jellyfin sync mapping isn't found, fall back cleanly to native menu
-    if not conn_info or not jf_id:
-        open_native_context_menu()
+    jf_id = get_jellyfin_item_id(db_id, db_type)
+    if not jf_id:
+        open_native_context_menu(f"No JF ID for {db_type}:{db_id}")
         return
 
     try:
         item_info = jf_api_request(conn_info, f"/Users/{conn_info['user_id']}/Items/{jf_id}")
         is_fav = bool(item_info.get("UserData", {}).get("IsFavorite", False))
     except Exception as e:
-        xbmc.log(f"[context.jellyfin.favorite] Status check failed: {e}", xbmc.LOGERROR)
-        open_native_context_menu()
+        open_native_context_menu(f"API error: {e}")
         return
 
     fav_label = "Remove from Favorites" if is_fav else "Add to Favorites"
@@ -119,11 +131,9 @@ def main():
             msg = f"Removed {title} from Favorites" if is_fav else f"Added {title} to Favorites"
             xbmcgui.Dialog().notification("Jellyfin", msg, xbmcgui.NOTIFICATION_INFO, 2500)
         except Exception as e:
-            xbmc.log(f"[context.jellyfin.favorite] Toggle failed: {e}", xbmc.LOGERROR)
-            xbmcgui.Dialog().notification("Jellyfin", "Failed to update Favorite status", xbmcgui.NOTIFICATION_ERROR, 3000)
+            xbmcgui.Dialog().notification("Jellyfin", f"Toggle failed: {e}", xbmcgui.NOTIFICATION_ERROR, 3000)
     elif choice == 1:
         open_native_context_menu()
-
 
 if __name__ == "__main__":
     main()

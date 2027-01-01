@@ -10,6 +10,9 @@ KEYMAP_XML = """<?xml version="1.0" encoding="UTF-8"?>
             <enter mod="longpress">RunScript(context.jellyfin.favorite)</enter>
             <return mod="longpress">RunScript(context.jellyfin.favorite)</return>
         </keyboard>
+        <remote>
+            <select mod="longpress">RunScript(context.jellyfin.favorite)</select>
+        </remote>
     </global>
 </keymap>
 """
