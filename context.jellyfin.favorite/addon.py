@@ -21,50 +21,45 @@ def dump_diagnostics():
         cur_dlg = xbmcgui.getCurrentWindowDialogId()
         focused_ctrl = xbmc.getInfoLabel("System.CurrentControlID")
         focused_win = xbmc.getInfoLabel("System.CurrentWindow")
-        container_id = xbmc.getInfoLabel("System.CurrentControl")
 
-        log_diag(f"=== CONTEXT MENU OPENED === win={cur_win} ({focused_win}) dlg={cur_dlg} focus_id={focused_ctrl} focus_label={container_id}")
+        # Check all non-empty Container(<id>).ListItem.Label on Home (10000) or active window
+        active_containers = []
+        # Scan common Kodi & skin widget ID ranges (50-99, 500-599, 1000-9999 in steps/common IDs, plus XML parse of Home.xml)
+        candidate_ids = set(range(50, 100)) | set(range(500, 600)) | set(range(1000, 2200)) | set(range(5000, 5200)) | set(range(9000, 9100))
 
-        # Probe standard ListItem, Container.ListItem, and explicit Home window container prefixes
-        prefixes = ["ListItem", "Container.ListItem"]
-        if focused_ctrl and focused_ctrl.isdigit():
-            prefixes.append(f"Container({focused_ctrl}).ListItem")
+        # Also extract exact <control type="..." id="..."> IDs from FENtastic Plus Home.xml / Includes_Home.xml
+        skin_dir = xbmcvfs.translatePath("special://skin/xml/")
+        if os.path.exists(skin_dir):
+            for fname in os.listdir(skin_dir):
+                if "home" in fname.lower() and fname.endswith(".xml"):
+                    try:
+                        with open(os.path.join(skin_dir, fname), "r", encoding="utf-8", errors="ignore") as f:
+                            for m in re.finditer(r'<control[^>]+type="(?:panel|list|wraplist|fixedlist)"[^>]+id="(\d+)"', f.read()):
+                                candidate_ids.add(int(m.group(1)))
+                    except Exception:
+                        pass
 
-        fields = [
-            "DBID", "DBTYPE", "Title", "Label", "OriginalTitle", "TVShowTitle",
-            "Season", "Episode", "Year", "IMDBNumber", "UniqueID(imdb)",
-            "UniqueID(tmdb)", "UniqueID(tvdb)", "UniqueID(jellyfin)",
-            "FileNameAndPath", "FolderPath", "Path", "FileName",
-            "Property(jellyfin_id)", "Property(JellyfinId)", "Property(item_id)",
-            "Property(ItemId)", "Property(id)", "Property(DBID)", "Property(widget)"
-        ]
+        for cid in sorted(candidate_ids):
+            lbl = xbmc.getInfoLabel(f"Container({cid}).ListItem.Label").strip()
+            if lbl:
+                has_focus = xbmc.getCondVisibility(f"Control.HasFocus({cid})")
+                dbid = xbmc.getInfoLabel(f"Container({cid}).ListItem.DBID").strip()
+                dbtype = xbmc.getInfoLabel(f"Container({cid}).ListItem.DBTYPE").strip()
+                fpath = xbmc.getInfoLabel(f"Container({cid}).ListItem.FolderPath").strip()
+                fnpath = xbmc.getInfoLabel(f"Container({cid}).ListItem.FileNameAndPath").strip()
+                active_containers.append({
+                    "id": cid,
+                    "has_focus": has_focus,
+                    "Label": lbl,
+                    "DBID": dbid,
+                    "DBTYPE": dbtype,
+                    "FolderPath": fpath,
+                    "FileNameAndPath": fnpath,
+                })
 
-        for pfx in prefixes:
-            vals = {}
-            for f in fields:
-                v = xbmc.getInfoLabel(f"{pfx}.{f}").strip()
-                if v:
-                    vals[f] = v
-            log_diag(f"PREFIX [{pfx}]: {json.dumps(vals, ensure_ascii=False)}")
-
-        # Inspect jellyfin.db tables, columns, and sample rows
-        jf_db = os.path.join(xbmcvfs.translatePath("special://database/"), "jellyfin.db")
-        log_diag(f"jellyfin.db path={jf_db} exists={os.path.exists(jf_db)}")
-        if os.path.exists(jf_db):
-            conn = sqlite3.connect(jf_db)
-            cur = conn.cursor()
-            cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
-            tables = [r[0] for r in cur.fetchall()]
-            log_diag(f"jellyfin.db tables: {tables}")
-            for t in tables:
-                cur.execute(f"PRAGMA table_info({t})")
-                cols = [(r[1], r[2]) for r in cur.fetchall()]
-                cur.execute(f"SELECT COUNT(*) FROM {t}")
-                cnt = cur.fetchone()[0]
-                cur.execute(f"SELECT * FROM {t} LIMIT 2")
-                sample = cur.fetchall()
-                log_diag(f"TABLE [{t}] count={cnt} cols={cols} sample={sample}")
-            conn.close()
+        log_diag(f"=== DIAG2 === win={cur_win} ({focused_win}) dlg={cur_dlg} sys_focus={focused_ctrl} sys_listitem={getattr(sys, 'listitem', None)}")
+        for c in active_containers:
+            log_diag(f"CONTAINER: {json.dumps(c, ensure_ascii=False)}")
     except Exception as e:
         log_diag(f"Diagnostic dump error: {e}")
 
