@@ -27,6 +27,12 @@ def get_active_prefixes():
         widget_id = home_win.getProperty("fentastic.widget_rating_row").strip()
         if widget_id and widget_id.isdigit():
             prefixes.insert(0, f"Window(Home).Container({widget_id}).ListItem")
+        else:
+            # Check focused/active FENtastic Home widget container IDs
+            for cid in (*range(510, 600), *range(2000, 2300)):
+                if xbmc.getCondVisibility(f"Window(Home).Control.HasFocus({cid})"):
+                    prefixes.insert(0, f"Window(Home).Container({cid}).ListItem")
+                    break
     elif cur_win == 10025:
         prefixes.extend(["Window(Videos).Container.ListItem", "Window(Videos).ListItem"])
     return prefixes
@@ -166,6 +172,10 @@ def check_status():
     clear_state(win)
 
     meta = get_item_metadata()
+    folder_path = xbmc.getInfoLabel("Container.FolderPath").strip()
+    if folder_path.startswith("plugin://plugin.video.jellyfin"):
+        return
+
     if not meta:
         return
 
