@@ -3,7 +3,7 @@ import re
 import xbmc
 import xbmcvfs
 
-PATCH_TAG = "jf_fav_patch_v203"
+PATCH_TAG = "jf_fav_patch_v204"
 
 def find_dialog_xml():
     candidates = [
@@ -56,65 +56,52 @@ def patch_dialog_xml():
             count=1,
         )
 
-    # Place button 9001 at top=100 (exact top slot of grouplist 996) and slide 996 down 65px when ready
+    # Link 9001 <-> 1001 (first cloned item in grouplist 996) so D-pad Up/Down never traps focus
     button_9001 = (
         f'<!-- {PATCH_TAG} -->\n'
-        '\t\t<control type="button" id="9001">\n'
-        '\t\t\t<left>0</left>\n'
-        '\t\t\t<top>100</top>\n'
-        '\t\t\t<width>450</width>\n'
-        '\t\t\t<height>65</height>\n'
-        '\t\t\t<font>font13</font>\n'
-        '\t\t\t<align>center</align>\n'
-        '\t\t\t<aligny>center</aligny>\n'
-        '\t\t\t<textoffsetx>20</textoffsetx>\n'
-        '\t\t\t<textcolor>grey</textcolor>\n'
-        '\t\t\t<focusedcolor>white</focusedcolor>\n'
-        '\t\t\t<texturefocus colordiffuse="button_focus">lists/focus.png</texturefocus>\n'
-        '\t\t\t<texturenofocus />\n'
-        '\t\t\t<pulseonselect>false</pulseonselect>\n'
-        '\t\t\t<label>$INFO[Window(Home).Property(Jellyfin.FavLabel)]</label>\n'
-        '\t\t\t<ondown>996</ondown>\n'
-        '\t\t\t<onup>996</onup>\n'
-        '\t\t\t<onclick>RunScript(context.jellyfin.favorite,toggle)</onclick>\n'
-        '\t\t\t<onclick>Dialog.Close(contextmenu)</onclick>\n'
-        '\t\t\t<visible>!String.IsEmpty(Window(Home).Property(Jellyfin.FavReady))</visible>\n'
-        '\t\t</control>\n'
-        '\t\t<control type="grouplist" id="996">\n'
-        '\t\t\t<animation effect="slide" start="0,0" end="0,65" time="0" condition="!String.IsEmpty(Window(Home).Property(Jellyfin.FavReady))">Conditional</animation>'
-    )
-    modified = modified.replace('<control type="grouplist" id="996">', button_9001, 1)
+'\t\t<control type="button" id="9001">\n'
+'\t\t\t<left>0</left>\n'
+'\t\t\t<top>100</top>\n'
+'\t\t\t<width>450</width>\n'
+'\t\t\t<height>65</height>\n'
+'\t\t\t<font>font13</font>\n'
+'\t\t\t<align>center</align>\n'
+'\t\t\t<aligny>center</aligny>\n'
+'\t\t\t<textoffsetx>20</textoffsetx>\n'
+'\t\t\t<textcolor>grey</textcolor>\n'
+'\t\t\t<focusedcolor>white</focusedcolor>\n'
+'\t\t\t<texturefocus colordiffuse="button_focus">lists/focus.png</texturefocus>\n'
+'\t\t\t<texturenofocus />\n'
+'\t\t\t<pulseonselect>false</pulseonselect>\n'
+'\t\t\t<label>$INFO[Window(Home).Property(Jellyfin.FavLabel)]</label>\n'
+'\t\t\t<ondown>1001</ondown>\n'
+'\t\t\t<onup>1001</onup>\n'
+'\t\t\t<onclick>RunScript(context.jellyfin.favorite,toggle)</onclick>\n'
+'\t\t\t<onclick>Dialog.Close(contextmenu)</onclick>\n'
+'\t\t\t<visible>!String.IsEmpty(Window(Home).Property(Jellyfin.FavReady))</visible>\n'
+'\t\t</control>\n'
+'\t\t<control type="grouplist" id="996">\n'
+'\t\t\t<animation effect="slide" start="0,0" end="0,65" time="0" condition="!String.IsEmpty(Window(Home).Property(Jellyfin.FavReady))">Conditional</animation>'
+)
+modified = modified.replace('<control type="grouplist" id="996">', button_9001, 1)
 
-    # Hide duplicate native Kodi/Jellyfin favorite entry in 996 so total row height stays exact
-    hide_cond = (
-        '\t\t\t\t<visible>![!String.IsEmpty(Window(Home).Property(Jellyfin.FavReady)) + String.Contains(Control.GetLabel(1000),favorite)]</visible>\n'
-        '\t\t\t</control>'
-    )
-    modified = re.sub(
-        r'(<control type="button" id="1000">.*?)</control>',
-        r"\1" + hide_cond,
-        modified,
-        count=1,
-        flags=re.DOTALL,
-    )
-
-    if modified != current_raw:
-        try:
-            with open(xml_path, "w", encoding="utf-8") as f:
-                f.write(modified)
-            xbmc.log(f"[JF Fav Patcher] Successfully patched {xml_path} ({PATCH_TAG})", xbmc.LOGINFO)
-            return True
-        except Exception as e:
-            xbmc.log(f"[JF Fav Patcher] Write error: {e}", xbmc.LOGERROR)
-    return False
+if modified != current_raw:
+try:
+with open(xml_path, "w", encoding="utf-8") as f:
+f.write(modified)
+xbmc.log(f"[JF Fav Patcher] Successfully patched {xml_path} ({PATCH_TAG})", xbmc.LOGINFO)
+return True
+except Exception as e:
+xbmc.log(f"[JF Fav Patcher] Write error: {e}", xbmc.LOGERROR)
+return False
 
 class SkinMonitor(xbmc.Monitor):
-    def onNotification(self, sender, method, data):
-        if method in ("GUI.OnScreensaverDeactivated", "System.OnWake"):
-            patch_dialog_xml()
+def onNotification(self, sender, method, data):
+if method in ("GUI.OnScreensaverDeactivated", "System.OnWake"):
+patch_dialog_xml()
 
 if __name__ == "__main__":
-    monitor = SkinMonitor()
-    if patch_dialog_xml():
-        xbmc.executebuiltin("ReloadSkin()")
-    monitor.waitForAbort()
+monitor = SkinMonitor()
+if patch_dialog_xml():
+xbmc.executebuiltin("ReloadSkin()")
+monitor.waitForAbort()
