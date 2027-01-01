@@ -3,41 +3,82 @@ name: Build Kodi Repository
 on:
   push:
     branches: [ main ]
-    paths-ignore:
-      - 'zips/**'
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+  pages: write
+  id-token: write
 
 concurrency:
-  group: build-kodi-repo-${{ github.ref }}
+  group: "pages"
   cancel-in-progress: false
 
 jobs:
-  build:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout code
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Generate zips, addons.xml, and md5
-        run: python build_repo.py
-
-      - name: Commit and push generated repo files
+      - name: Package add-ons and generate addons.xml
         run: |
-          git config --local user.email "github-actions[bot]@github.com"
-          git config --local user.name "github-actions[bot]"
-          git add zips/
-          if ! git diff --staged --quiet; then
-            git commit -m "Build Kodi repository files [skip ci]"
-            git pull --rebase origin main
-            git push
-          fi
+          python3 - << 'EOF'
+          import os, hashlib, shutil, zipfile, xml.etree.ElementTree as ET
+
+          os.makedirs("dist", exist_ok=True)
+          addons_root = ET.Element("addons")
+          root_zips = []
+
+          for entry in sorted(os.listdir(".")):
+              addon_xml_path = os.path.join(entry, "addon.xml")
+              if os.path.isdir(entry) and os.path.isfile(addon_xml_path):
+                  tree = ET.parse(addon_xml_path)
+                  root = tree.getroot()
+                  addon_id = root.attrib["id"]
+                  version = root.attrib["version"]
+                  addons_root.append(root)
+
+                  out_dir = os.path.join("dist", addon_id)
+                  os.makedirs(out_dir, exist_ok=True)
+                  zip_name = f"{addon_id}-{version}.zip"
+                  zip_path = os.path.join(out_dir, zip_name)
+
+                  with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                      for foldername, _, filenames in os.walk(entry):
+                          for filename in filenames:
+                              filepath = os.path.join(foldername, filename)
+                              zf.write(filepath, filepath)
+
+                  if addon_id.startswith("repository."):
+                      shutil.copy2(zip_path, os.path.join("dist", zip_name))
+                      root_zips.append(zip_name)
+
+          xml_bytes = b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + ET.tostring(addons_root, encoding="utf-8")
+          with open("dist/addons.xml", "wb") as f:
+              f.write(xml_bytes)
+
+          md5_hash = hashlib.md5(xml_bytes).hexdigest()
+          with open("dist/addons.xml.md5", "w", encoding="utf-8") as f:
+              f.write(md5_hash)
+
+          links = "\n".join(f'<li><a href="{z}">{z}</a></li>' for z in root_zips)
+          index_html = f"<!DOCTYPE html><html><body><ul>\n{links}\n</ul></body></html>"
+          with open("dist/index.html", "w", encoding="utf-8") as f:
+              f.write(index_html)
+          EOF
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
