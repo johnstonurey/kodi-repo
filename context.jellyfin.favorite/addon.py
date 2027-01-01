@@ -13,9 +13,28 @@ SUPPORTED_TYPES = ("movie", "tvshow", "episode")
 CACHE_PROP = "context.jellyfin.favorite.creds"
 
 def get_info(label):
-    for prefix in ("Container.ListItem", "ListItem", "Window(Home).ListItem", "Window(Videos).ListItem"):
-        val = xbmc.getInfoLabel(f"{prefix}.{label}").strip()
-        if val and not val.startswith(prefix):
+    queries = [
+        f"Container.ListItem.{label}",
+        f"ListItem.{label}",
+        f"Window(Videos).ListItem.{label}",
+        f"Window(Home).ListItem.{label}",
+    ]
+    try:
+        home_focus = xbmcgui.Window(10000).getFocusId()
+        if home_focus:
+            queries.insert(0, f"Window(Home).Container({home_focus}).ListItem.{label}")
+    except Exception:
+        pass
+    try:
+        vid_focus = xbmcgui.Window(10025).getFocusId()
+        if vid_focus:
+            queries.insert(0, f"Window(Videos).Container({vid_focus}).ListItem.{label}")
+    except Exception:
+        pass
+
+    for q in queries:
+        val = xbmc.getInfoLabel(q).strip()
+        if val and val != q:
             return val
     return ""
 
@@ -59,7 +78,7 @@ def jf_api_request(conn_info, endpoint, method="GET"):
     url = f"{conn_info['url']}{endpoint}"
     token = conn_info["token"]
     headers = {
-        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.3.4", Token="{token}"',
+        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.3.7", Token="{token}"',
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
