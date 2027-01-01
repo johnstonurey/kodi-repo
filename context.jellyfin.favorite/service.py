@@ -1,9 +1,15 @@
+import json
 import os
 import xbmc
 import xbmcgui
 import xbmcvfs
 
-PATCH_TAG = "jf_fav_patch_v213"
+PATCH_TAG = "jf_fav_patch_v214"
+SNAP_FIELDS = (
+    "DBID", "DBTYPE", "Title", "TVShowTitle", "Year", "Label",
+    "IMDBNumber", "UniqueID(tmdb)", "UniqueID(imdb)", "UniqueID(tvdb)",
+    "FolderPath", "FileNameAndPath", "Path",
+)
 
 def find_dialog_xml():
     candidates = [
@@ -113,15 +119,16 @@ def track_home_focus():
     cid = xbmc.getInfoLabel("System.CurrentControlID").strip()
     if not cid or not cid.isdigit() or int(cid) <= 0:
         return
-    dbid = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.DBID").strip()
-    dbtype = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.DBTYPE").strip()
-    title = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.Title").strip() or xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.Label").strip()
-    if dbid and dbid.isdigit() and dbtype:
+    snap = {"_prefix": f"ServiceTracked({cid})"}
+    for f in SNAP_FIELDS:
+        q = f"Window(Home).Container({cid}).ListItem.{f}"
+        val = xbmc.getInfoLabel(q).strip()
+        if val and val != q:
+            snap[f] = val
+    if any(snap.get(k) for k in ("DBID", "Title", "Label", "IMDBNumber", "UniqueID(tmdb)", "FileNameAndPath", "FolderPath")):
         win = xbmcgui.Window(10000)
         win.setProperty("Jellyfin.FavLastHomeCid", cid)
-        win.setProperty("Jellyfin.FavLastDbId", dbid)
-        win.setProperty("Jellyfin.FavLastDbType", dbtype)
-        win.setProperty("Jellyfin.FavLastTitle", title)
+        win.setProperty("Jellyfin.FavLastSnapshot", json.dumps(snap))
 
 if __name__ == "__main__":
     monitor = SkinMonitor()

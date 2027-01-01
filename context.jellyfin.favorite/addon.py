@@ -3,6 +3,7 @@ import os
 import re
 import sqlite3
 import sys
+import urllib.parse
 import urllib.request
 import xbmc
 import xbmcgui
@@ -16,6 +17,12 @@ JF_TYPE_MAP = {
     "tvshow": ("Series", "tvshow"),
     "episode": ("Episode", "episode"),
 }
+
+META_FIELDS = (
+    "DBID", "DBTYPE", "Title", "TVShowTitle", "Year", "Label",
+    "IMDBNumber", "UniqueID(tmdb)", "UniqueID(imdb)", "UniqueID(tvdb)",
+    "FolderPath", "FileNameAndPath", "Path",
+)
 
 def get_active_prefixes():
     win = xbmcgui.Window(10000)
@@ -42,24 +49,21 @@ def get_active_prefixes():
     return [p for p in prefixes if not (p in seen or seen.add(p))]
 
 def get_item_metadata():
-    fields = ("DBID", "DBTYPE", "Title", "TVShowTitle", "Year", "Label", "FolderPath", "FileNameAndPath", "Path")
     for pfx in get_active_prefixes():
         data = {"_prefix": pfx}
-        for f in fields:
+        for f in META_FIELDS:
             q = f"{pfx}.{f}"
             val = xbmc.getInfoLabel(q).strip()
             if val and val != q:
                 data[f] = val
-        if data.get("DBID") or data.get("Label") or data.get("Title") or data.get("FileNameAndPath") or data.get("FolderPath"):
+        if any(data.get(k) for k in ("DBID", "Title", "Label", "IMDBNumber", "UniqueID(tmdb)", "FileNameAndPath", "FolderPath")):
             return data
     win = xbmcgui.Window(10000)
-    if xbmcgui.getCurrentWindowId() == 10000 and win.getProperty("Jellyfin.FavLastDbId"):
-        return {
-            "_prefix": "ServiceTracked",
-            "DBID": win.getProperty("Jellyfin.FavLastDbId"),
-            "DBTYPE": win.getProperty("Jellyfin.FavLastDbType"),
-            "Title": win.getProperty("Jellyfin.FavLastTitle"),
-        }
+    if xbmcgui.getCurrentWindowId() == 10000 and win.getProperty("Jellyfin.FavLastSnapshot"):
+        try:
+            return json.loads(win.getProperty("Jellyfin.FavLastSnapshot"))
+        except Exception:
+            pass
     return {}
 
 def get_jellyfin_connection():
@@ -136,7 +140,7 @@ def jf_api_request(conn_info, endpoint, method="GET"):
     url = f"{base}{endpoint}"
     token = conn_info["token"]
     headers = {
-        "Authorization": f"MediaBrowser Client=\"Kodi\", Device=\"Kodi\", DeviceId=\"context.jellyfin.favorite\", Version=\"2.1.3\", Token=\"{token}\"",
+        "Authorization": f"MediaBrowser Client=\"Kodi\", Device=\"Kodi\", DeviceId=\"context.jellyfin.favorite\", Version=\"2.1.4\", Token=\"{token}\"",
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
@@ -144,6 +148,44 @@ def jf_api_request(conn_info, endpoint, method="GET"):
     with urllib.request.urlopen(req, timeout=4) as resp:
         body = resp.read().decode("utf-8")
         return json.loads(body) if body else {}
+
+def lookup_jf_by_external_metadata(conn_info, meta):
+    uid = conn_info["user_id"]
+    db_type = meta.get("DBTYPE", "").lower()
+    jf_types = "Movie" if db_type == "movie" else ("Series" if db_type == "tvshow" else "Movie,Series")
+
+    provider_queries = []
+    tmdb = meta.get("UniqueID(tmdb)", "").strip()
+    imdb = meta.get("UniqueID(imdb)", "").strip() or meta.get("IMDBNumber", "").strip()
+    tvdb = meta.get("UniqueID(tvdb)", "").strip()
+    if tmdb:
+        provider_queries.append(f"tmdb.{tmdb}")
+    if imdb:
+        provider_queries.append(f"imdb.{imdb}")
+    if tvdb:
+        provider_queries.append(f"tvdb.{tvdb}")
+
+    if provider_queries:
+        pq = urllib.parse.quote(",".join(provider_queries))
+        res = jf_api_request(conn_info, f"/Users/{uid}/Items?Recursive=true&IncludeItemTypes={jf_types}&AnyProviderIdEquals={pq}&Fields=UserData")
+        items = res.get("Items") or []
+        if items:
+            it = items[0]
+            return it.get("Id"), bool((it.get("UserData") or {}).get("IsFavorite", False)), "provider_id"
+
+    title = (meta.get("TVShowTitle") if db_type == "tvshow" else "") or meta.get("Title") or meta.get("Label") or ""
+    title = re.sub(r"\s*\(\d{4}\)\s*$", "", title).strip()
+    year = meta.get("Year", "").strip()
+    if title:
+        sq = urllib.parse.quote(title)
+        res = jf_api_request(conn_info, f"/Users/{uid}/Items?Recursive=true&IncludeItemTypes={jf_types}&SearchTerm={sq}&Fields=UserData")
+        for it in res.get("Items") or []:
+            name_match = (it.get("Name") or "").strip().lower() == title.lower()
+            item_year = str(it.get("ProductionYear") or "")
+            year_match = (not year) or (not item_year) or (year == item_year)
+            if name_match and year_match:
+                return it.get("Id"), bool((it.get("UserData") or {}).get("IsFavorite", False)), "title_year"
+    return None, None, "none"
 
 def clear_state(win):
     win.clearProperty("Jellyfin.FavReady")
@@ -158,43 +200,37 @@ def check_status():
 
     cur_win = xbmcgui.getCurrentWindowId()
     meta = get_item_metadata()
-    pfx = meta.get("_prefix", "")
-
     container_folder = xbmc.getInfoLabel("Container.FolderPath").strip()
-    paths = [
-        container_folder,
-        meta.get("FolderPath", ""),
-        meta.get("FileNameAndPath", ""),
-        meta.get("Path", ""),
-    ]
 
     db_type = meta.get("DBTYPE", "").lower()
     db_id = meta.get("DBID", "")
     title = meta.get("Title") or meta.get("Label") or "Item"
 
-    if not db_id or not db_id.isdigit():
-        for p in paths:
-            m = re.search(r"videodb://(?:movies|tvshows)/titles/(\d+)", p)
-            if m:
-                db_id = m.group(1)
-                if not db_type:
-                    db_type = "tvshow" if "/tvshows/" in p else "movie"
-                break
-
     jf_id, is_fav = lookup_db_item(db_id, db_type) if (db_id and db_type in SUPPORTED_TYPES) else (None, None)
+    match_src = "jellyfin.db" if jf_id else "none"
+
+    conn_info = None
+    if not jf_id and meta:
+        conn_info = get_jellyfin_connection()
+        if conn_info:
+            try:
+                jf_id, is_fav, match_src = lookup_jf_by_external_metadata(conn_info, meta)
+            except Exception as e:
+                xbmc.log(f"[context.jellyfin.favorite] External lookup failed: {e}", xbmc.LOGERROR)
+
     xbmc.log(
-        f"[JF-FAV-TRACE] win={cur_win} pfx={pfx!r} db_type={db_type!r} db_id={db_id!r} title={title!r} folder={container_folder!r} -> jf_id={jf_id!r} is_fav={is_fav!r}",
+        f"[JF-FAV-TRACE] win={cur_win} meta={meta!r} folder={container_folder!r} -> jf_id={jf_id!r} is_fav={is_fav!r} via={match_src}",
         xbmc.LOGINFO,
     )
 
     if cur_win == 10025 and container_folder.startswith("plugin://plugin.video.jellyfin"):
         return
 
-    if db_type not in SUPPORTED_TYPES or not jf_id:
+    if not jf_id:
         return
 
     if is_fav is None:
-        conn_info = get_jellyfin_connection()
+        conn_info = conn_info or get_jellyfin_connection()
         if not conn_info:
             return
         try:
