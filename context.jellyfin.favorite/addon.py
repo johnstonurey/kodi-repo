@@ -15,13 +15,21 @@ def get_info(label):
     queries = [
         f"ListItem.{label}",
         f"Container.ListItem.{label}",
-        f"Window(Home).ListItem.{label}",
         f"Window(Videos).ListItem.{label}",
+        f"Window(Home).ListItem.{label}",
     ]
-    # Also check the active widget container ID on Window(Home) (used by FENtastic Plus widgets)
-    home_ctrl = xbmc.getInfoLabel("Window(Home).Property(SkinWidgets_Focus)") or xbmc.getInfoLabel("System.CurrentControlID")
-    if home_ctrl and home_ctrl.isdigit():
-        queries.append(f"Window(Home).Container({home_ctrl}).ListItem.{label}")
+    try:
+        home_focus = xbmcgui.Window(10000).getFocusId()
+        if home_focus:
+            queries.insert(0, f"Window(Home).Container({home_focus}).ListItem.{label}")
+    except Exception:
+        pass
+    try:
+        vid_focus = xbmcgui.Window(10025).getFocusId()
+        if vid_focus:
+            queries.insert(0, f"Window(Videos).Container({vid_focus}).ListItem.{label}")
+    except Exception:
+        pass
 
     for q in queries:
         val = xbmc.getInfoLabel(q).strip()
@@ -109,7 +117,7 @@ def jf_api_request(conn_info, endpoint, method="GET"):
     url = f"{conn_info['url']}{endpoint}"
     token = conn_info["token"]
     headers = {
-        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.2.5", Token="{token}"',
+        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.2.6", Token="{token}"',
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
