@@ -2,7 +2,7 @@ import os
 import xbmc
 import xbmcvfs
 
-PATCH_TAG = "jf_fav_patch_v208"
+PATCH_TAG = "jf_fav_patch_v212"
 
 def find_dialog_xml():
     candidates = [
@@ -52,7 +52,8 @@ def patch_dialog_xml():
         if idx != -1:
             modified = modified[:idx+1] + "\n\t<onload>RunScript(context.jellyfin.favorite,check)</onload>" + modified[idx+1:]
 
-    modified = modified.replace("<param name=\"height\" value=\"455\" />", "<param name=\"height\" value=\"520\" />", 1)
+    modified = modified.replace("<height>575</height>", "<height>640</height>", 1)
+    modified = modified.replace("<param name=\"height\" value=\"575\" />", "<param name=\"height\" value=\"640\" />", 1)
 
     modified = modified.replace(
         "<control type=\"image\" id=\"998\">",
