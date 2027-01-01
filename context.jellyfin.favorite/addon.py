@@ -17,12 +17,29 @@ JF_TYPE_MAP = {
     "episode": ("Episode", "episode"),
 }
 
+HOME_WIDGET_IDS = tuple(range(510, 600)) + tuple(range(2000, 2300)) + tuple(range(22000, 22100))
+
+def find_focused_home_widget():
+    widget_id = xbmcgui.Window(10000).getProperty("fentastic.widget_rating_row").strip()
+    if widget_id and widget_id.isdigit():
+        return widget_id
+    for cid in HOME_WIDGET_IDS:
+        if xbmc.getCondVisibility(f"Window(Home).Control.HasFocus({cid})"):
+            return str(cid)
+    # Fallback: first container with a non-empty ListItem.DBID on Window(Home)
+    for cid in HOME_WIDGET_IDS:
+        q = f"Window(Home).Container({cid}).ListItem.DBID"
+        val = xbmc.getInfoLabel(q).strip()
+        if val and val != q and val.isdigit():
+            return str(cid)
+    return ""
+
 def get_active_prefixes():
     prefixes = ["Container.ListItem", "ListItem"]
     cur_win = xbmcgui.getCurrentWindowId()
     if cur_win == 10000:
-        widget_id = xbmcgui.Window(10000).getProperty("fentastic.widget_rating_row").strip()
-        if widget_id and widget_id.isdigit():
+        widget_id = find_focused_home_widget()
+        if widget_id:
             prefixes.insert(0, f"Window(Home).Container({widget_id}).ListItem")
     elif cur_win == 10025:
         prefixes.extend(["Window(Videos).Container.ListItem", "Window(Videos).ListItem"])
@@ -31,7 +48,7 @@ def get_active_prefixes():
 def get_item_metadata():
     fields = ("DBID", "DBTYPE", "Title", "Label", "FolderPath", "FileNameAndPath", "Path")
     for pfx in get_active_prefixes():
-        data = {}
+        data = {"_prefix": pfx}
         for f in fields:
             q = f"{pfx}.{f}"
             val = xbmc.getInfoLabel(q).strip()
@@ -114,7 +131,7 @@ def jf_api_request(conn_info, endpoint, method="GET"):
     url = f"{conn_info['url']}{endpoint}"
     token = conn_info["token"]
     headers = {
-        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="2.0.2", Token="{token}"',
+        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="2.0.3", Token="{token}"',
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
@@ -135,8 +152,8 @@ def check_status():
     clear_state(win)
 
     cur_win = xbmcgui.getCurrentWindowId()
-    widget_id = win.getProperty("fentastic.widget_rating_row").strip()
     meta = get_item_metadata()
+    pfx = meta.get("_prefix", "")
 
     paths = [
         xbmc.getInfoLabel("Container.FolderPath").strip(),
@@ -144,12 +161,6 @@ def check_status():
         meta.get("FileNameAndPath", ""),
         meta.get("Path", ""),
     ]
-
-    is_videodb = any(p.startswith("videodb://") for p in paths if p)
-    is_jf_addon_list = any(p.startswith("plugin://plugin.video.jellyfin") for p in paths if p) and not is_videodb
-    if is_jf_addon_list:
-        xbmc.log(f"[JF-FAV-TRACE] skipped native JF list: win={cur_win} paths={paths}", xbmc.LOGINFO)
-        return
 
     db_type = meta.get("DBTYPE", "").lower()
     db_id = meta.get("DBID", "")
@@ -166,7 +177,7 @@ def check_status():
 
     jf_id, is_fav = lookup_db_item(db_id, db_type) if (db_id and db_type in SUPPORTED_TYPES) else (None, None)
     xbmc.log(
-        f"[JF-FAV-TRACE] win={cur_win} widget_id={widget_id!r} db_type={db_type!r} db_id={db_id!r} title={title!r} -> jf_id={jf_id!r} is_fav={is_fav!r}",
+        f"[JF-FAV-TRACE] win={cur_win} pfx={pfx!r} db_type={db_type!r} db_id={db_id!r} title={title!r} -> jf_id={jf_id!r} is_fav={is_fav!r}",
         xbmc.LOGINFO,
     )
 
