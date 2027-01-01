@@ -17,35 +17,24 @@ JF_TYPE_MAP = {
     "episode": ("Episode", "episode"),
 }
 
-HOME_WIDGET_IDS = (
-    (9000, 8991, 8992, 8993, 8994, 8995, 8996, 8997, 8998, 819, 820, 14100)
-    + tuple(range(8100, 8135))
-    + tuple(range(510, 600))
-    + tuple(range(2000, 2400))
-    + tuple(base + offset for base in range(21000, 29000, 1000) for offset in range(1, 30))
-)
-
-def find_focused_home_widget():
-    for cid in HOME_WIDGET_IDS:
-        if xbmc.getCondVisibility(f"Window(Home).Control.HasFocus({cid})"):
-            return str(cid)
-    for cid in HOME_WIDGET_IDS:
-        q = f"Window(Home).Container({cid}).ListItem.DBID"
+def get_focused_home_widget_id():
+    try:
+        focus_id = xbmcgui.Window(10000).getFocusId()
+        if focus_id and focus_id > 0:
+            return str(focus_id)
+    except Exception:
+        pass
+    for q in ("Window(Home).CurrentControlID", "System.CurrentControlID"):
         val = xbmc.getInfoLabel(q).strip()
-        if val and val != q and val.isdigit():
-            return str(cid)
-    for cid in HOME_WIDGET_IDS:
-        q = f"Window(Home).Container({cid}).ListItem.Label"
-        val = xbmc.getInfoLabel(q).strip()
-        if val and val != q and val != "..":
-            return str(cid)
+        if val and val.isdigit() and int(val) > 0:
+            return val
     return ""
 
 def get_active_prefixes():
     prefixes = ["Container.ListItem", "ListItem"]
     cur_win = xbmcgui.getCurrentWindowId()
     if cur_win == 10000:
-        widget_id = find_focused_home_widget()
+        widget_id = get_focused_home_widget_id()
         if widget_id:
             prefixes.insert(0, f"Window(Home).Container({widget_id}).ListItem")
     elif cur_win == 10025:
@@ -139,7 +128,7 @@ def jf_api_request(conn_info, endpoint, method="GET"):
     url = f"{base}{endpoint}"
     token = conn_info["token"]
     headers = {
-        "Authorization": f"MediaBrowser Client=\"Kodi\", Device=\"Kodi\", DeviceId=\"context.jellyfin.favorite\", Version=\"2.0.9\", Token=\"{token}\"",
+        "Authorization": f"MediaBrowser Client=\"Kodi\", Device=\"Kodi\", DeviceId=\"context.jellyfin.favorite\", Version=\"2.1.0\", Token=\"{token}\"",
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
@@ -186,7 +175,7 @@ def check_status():
 
     jf_id, is_fav = lookup_db_item(db_id, db_type) if (db_id and db_type in SUPPORTED_TYPES) else (None, None)
     xbmc.log(
-        f"[JF-FAV-TRACE] win={cur_win} pfx={pfx!r} db_type={db_type!r} db_id={db_id!r} title={title!r} folder={container_folder!r} -> jf_id={jf_id!r} is_fav={is_fav!r}",
+        f"[JF-FAV-TRACE] win={cur_win} focus_id={get_focused_home_widget_id()!r} pfx={pfx!r} db_type={db_type!r} db_id={db_id!r} title={title!r} folder={container_folder!r} -> jf_id={jf_id!r} is_fav={is_fav!r}",
         xbmc.LOGINFO,
     )
 
