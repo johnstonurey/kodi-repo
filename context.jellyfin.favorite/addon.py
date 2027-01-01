@@ -1,4 +1,3 @@
-import glob
 import os
 import re
 import sqlite3
@@ -113,11 +112,10 @@ def main():
         xbmc.LOGINFO,
     )
 
-    summary = (
-        f"type={info.get(\x27dbtype\x27) or \x27?\x27} | "
-        f"kodi_id={info.get(\x27dbid\x27) or 0} | "
-        f"jf_id={jf_id or \x27NOT FOUND\x27}"
-    )
+    mtype_str = info.get("dbtype") or "?"
+    dbid_str = info.get("dbid") or 0
+    jfid_str = jf_id or "NOT FOUND"
+    summary = f"type={mtype_str} | kodi_id={dbid_str} | jf_id={jfid_str}"
     title = info.get("title") or info.get("label") or "JF Milestone 1"
     level = xbmcgui.NOTIFICATION_INFO if jf_id else xbmcgui.NOTIFICATION_WARNING
     xbmcgui.Dialog().notification(title, summary, level, 4500)
