@@ -78,7 +78,7 @@ def jf_api_request(conn_info, endpoint, method="GET"):
     url = f"{conn_info['url']}{endpoint}"
     token = conn_info["token"]
     headers = {
-        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.3.7", Token="{token}"',
+        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.3.8", Token="{token}"',
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
@@ -162,6 +162,11 @@ def lookup_via_jellyfin_api(conn_info, title, media_type, year):
     return None
 
 def get_jellyfin_item_id(conn_info, kodi_db_id, media_type, path, title, year):
+    for prop in ("Property(jellyfin_id)", "Property(jellyfinid)", "UniqueID(jellyfin)", "UniqueID(emby)"):
+        direct_id = get_info(prop)
+        if direct_id and len(direct_id) >= 16:
+            return direct_id
+
     if path and "plugin.video.jellyfin" in path:
         if "?" in path:
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
@@ -172,6 +177,13 @@ def get_jellyfin_item_id(conn_info, kodi_db_id, media_type, path, title, year):
         m = re.search(r"([0-9a-fA-F]{32})", path)
         if m:
             return m.group(1)
+
+    if (not kodi_db_id or not kodi_db_id.isdigit()) and path:
+        m = re.search(r"videodb://(?:movies|tvshows)/titles/(\d+)", path)
+        if m:
+            kodi_db_id = m.group(1)
+            if not media_type:
+                media_type = "tvshow" if "/tvshows/" in path else "movie"
 
     db_match = lookup_in_jellyfin_db(kodi_db_id, media_type)
     if db_match:
@@ -196,6 +208,13 @@ def check_status():
     year = get_info("Year")
     path = get_info("FolderPath") or get_info("FileNameAndPath")
 
+    if not db_id or not db_id.isdigit():
+        m = re.search(r"videodb://(?:movies|tvshows)/titles/(\d+)", path)
+        if m:
+            db_id = m.group(1)
+            if not db_type:
+                db_type = "tvshow" if "/tvshows/" in path else "movie"
+
     if db_type not in SUPPORTED_TYPES and "plugin.video.jellyfin" not in path:
         return
 
@@ -215,7 +234,6 @@ def check_status():
         win.setProperty("Jellyfin.FavItemId", jf_id)
         win.setProperty("Jellyfin.FavTitle", title or item_info.get("Name") or "Item")
         win.setProperty("Jellyfin.FavReady", "true")
-        xbmc.sleep(60)
         if xbmc.getCondVisibility("Window.IsActive(contextmenu)"):
             xbmc.executebuiltin("SetFocus(9001)")
     except Exception as e:
