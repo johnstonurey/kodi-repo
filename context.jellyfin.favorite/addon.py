@@ -36,6 +36,15 @@ def get_jellyfin_connection():
         addr = srv.get("address") or srv.get("ManualAddress") or srv.get("LocalAddress")
         user_id = srv.get("UserId")
         token = srv.get("AccessToken")
+
+        # Check nested Users list if top-level token/user_id is missing or stale
+        for u in srv.get("Users", []):
+            if u.get("IsSignedInOffline") or u.get("AccessToken"):
+                user_id = u.get("Id") or user_id
+                token = u.get("AccessToken") or token
+                if u.get("LastActivityDate"):
+                    break
+
         if addr and user_id and token:
             creds = {"url": addr.rstrip("/"), "user_id": user_id, "token": token}
             win.setProperty(CACHE_PROP, json.dumps(creds))
@@ -82,8 +91,10 @@ def get_jellyfin_item_id(kodi_db_id, media_type):
 
 def jf_api_request(conn_info, endpoint, method="GET"):
     url = f"{conn_info['url']}{endpoint}"
+    token = conn_info["token"]
     headers = {
-        "X-Emby-Token": conn_info["token"],
+        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.1.6", Token="{token}"',
+        "X-Emby-Token": token,
         "Accept": "application/json",
     }
     req = urllib.request.Request(url, headers=headers, method=method)
