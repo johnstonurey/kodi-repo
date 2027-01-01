@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="context.jellyfin.favorite" name="Jellyfin Favorite" version="3.0.1" provider-name="Custom">
+<addon id="context.jellyfin.favorite" name="Jellyfin Favorite" version="3.1.0" provider-name="Custom">
     <requires>
-        <import addon="xbmc.python" version="3.0.1"/>
+        <import addon="xbmc.python" version="3.0.0"/>
     </requires>
     <extension point="kodi.context.item">
         <menu id="kodi.core.main">
             <item library="addon.py">
-                <label>JF Inspect Item</label>
+                <label>JF Check Favorite</label>
                 <visible>String.IsEqual(ListItem.DBTYPE,movie) | String.IsEqual(ListItem.DBTYPE,tvshow) | String.IsEqual(ListItem.DBTYPE,episode) | String.StartsWith(ListItem.Path,videodb://) | String.StartsWith(ListItem.FolderPath,videodb://)</visible>
             </item>
         </menu>
     </extension>
     <extension point="xbmc.addon.metadata">
-        <summary lang="en_GB">Milestone 1: Native sys.listitem to Jellyfin ID resolver</summary>
-        <description lang="en_GB">Determines exact Kodi media type, DBID, and Jellyfin ID for any context-clicked item.</description>
+        <summary lang="en_GB">Milestone 2: Live Jellyfin IsFavorite Status Check</summary>
+        <description lang="en_GB">Resolves Jellyfin ID and queries live IsFavorite status from Jellyfin server.</description>
         <platform>all</platform>
     </extension>
 </addon>
