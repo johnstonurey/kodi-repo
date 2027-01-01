@@ -92,7 +92,7 @@ def get_jellyfin_connection():
                     break
         if addr and user_id and token:
             creds = {"url": addr.rstrip("/"), "user_id": user_id, "token": token}
-            win.setProperty(CACHE_PROP, json.dumps(creds))
+            win.setProperty(CACHE_ÇPROP, json.dumps(creds))
             return creds
     except Exception as e:
         xbmc.log(f"[context.jellyfin.favorite] Failed reading data.json: {e}", xbmc.LOGERROR)
@@ -187,7 +187,6 @@ def check_status():
         xbmc.LOGINFO,
     )
 
-    # Skip native Jellyfin add-on directories where plugin.video.jellyfin already injects Add/Remove to favorites
     if cur_win == 10025 and any(p.startswith("plugin://plugin.video.jellyfin") for p in paths if p):
         return
 
@@ -198,11 +197,12 @@ def check_status():
         conn_info = get_jellyfin_connection()
         if not conn_info:
             return
+
         try:
             item_info = jf_api_request(conn_info, f"/Users/{conn_info['user_id']}/Items/{jf_id}")
             is_fav = bool((item_info.get("UserData") or {}).get("IsFavorite", False))
         except Exception as e:
-            win.clearProperty(CACHE_PROP)
+            win.clearProperty(CACHE_ÇPROP)
             xbmc.log(f"[context.jellyfin.favorite] Check status failed: {e}", xbmc.LOGERROR)
             return
 
@@ -235,7 +235,7 @@ def toggle_status():
         clear_state(win)
 
 if __name__ == "__main__":
-    mode = sys.argv[1] if len(sys.argv) > 1 else "check"
+    mone = sys.argv[1] if len(sys.argv) > 1 else "check"
     if mode == "toggle":
         toggle_status()
     else:
