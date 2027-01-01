@@ -6,6 +6,7 @@ import xbmcgui
 import xbmcvfs
 
 PATCH_MARKER = "9001"
+PATCH_TAG = "jf_fav_patch_v130"
 OLD_KEYMAP = "special://profile/keymaps/jellyfin_favorite.xml"
 
 def notify(msg):
@@ -34,36 +35,65 @@ def find_dialog_xml():
             return c
     return None
 
+def is_tainted(xml_text):
+    markers = ("9001", "jf_fav_wrapper", "jf_fav_slide", "jf_fav_patch", "context.jellyfin.favorite")
+    return any(m in xml_text for m in markers)
+
+def get_clean_source(xml_path):
+    skin_id = xbmc.getSkinDir()
+    addon_data_dir = xbmcvfs.translatePath("special://profile/addon_data/context.jellyfin.favorite/")
+    os.makedirs(addon_data_dir, exist_ok=True)
+    safe_bak = os.path.join(addon_data_dir, f"{skin_id}_DialogContextMenu.xml.bak")
+
+    # Remove any legacy .jf_bak inside the skin folder
+    legacy_bak = xml_path + ".jf_bak"
+    if os.path.exists(legacy_bak):
+        try:
+            os.remove(legacy_bak)
+        except Exception:
+            pass
+
+    with open(xml_path, "r", encoding="utf-8") as f:
+        live_raw = f.read()
+
+    # If live XML is clean (e.g. fresh skin install), refresh our safe backup from it
+    if not is_tainted(live_raw):
+        with open(safe_bak, "w", encoding="utf-8") as f:
+            f.write(live_raw)
+        return live_raw
+
+    # Otherwise restore from safe backup if untainted
+    if os.path.exists(safe_bak):
+        with open(safe_bak, "r", encoding="utf-8") as f:
+            bak_raw = f.read()
+        if not is_tainted(bak_raw):
+            return bak_raw
+
+    return None
+
 def patch_active_skin():
     xml_path = find_dialog_xml()
     if not xml_path or not os.access(xml_path, os.W_OK):
         return False
 
     try:
-        bak_path = xml_path + ".jf_bak"
-        if os.path.exists(bak_path):
-            with open(bak_path, "r", encoding="utf-8") as f:
-                raw = f.read()
-        else:
-            with open(xml_path, "r", encoding="utf-8") as f:
-                raw = f.read()
-            with open(bak_path, "w", encoding="utf-8") as f:
-                f.write(raw)
-
         with open(xml_path, "r", encoding="utf-8") as f:
             current_raw = f.read()
-        if "jf_fav_slide_v129" in current_raw:
+        if PATCH_TAG in current_raw:
             return False
 
-        root = ET.fromstring(raw)
+        clean_raw = get_clean_source(xml_path)
+        if not clean_raw:
+            notify("Please reinstall skin once so a clean DialogContextMenu.xml can be backed up.")
+            return False
+
+        root = ET.fromstring(clean_raw)
         tree = ET.ElementTree(root)
 
-        # 1. Run check script on dialog open
         onload_el = ET.Element("onload")
         onload_el.text = "RunScript(context.jellyfin.favorite,check)"
         root.insert(0, onload_el)
 
-        # 2. Find grouplist 996 and button 1000
         parent_map = {child: parent for parent in root.iter() for child in parent}
         list_ctrl = None
         btn_1000 = None
@@ -79,13 +109,11 @@ def patch_active_skin():
             return False
 
         container = parent_map[list_ctrl]
-
         orig_top = (list_ctrl.findtext("top") or "100").strip()
         btn_height = "65"
         if btn_1000 is not None and btn_1000.findtext("height"):
             btn_height = btn_1000.findtext("height").strip()
 
-        # 3. Clone button 1000 as a direct sibling at exact top of 996 (no nested grouplist)
         if btn_1000 is not None:
             fav_btn = copy.deepcopy(btn_1000)
             fav_btn.attrib["id"] = PATCH_MARKER
@@ -106,7 +134,7 @@ def patch_active_skin():
             ET.SubElement(fav_btn, "height").text = btn_height
             ET.SubElement(fav_btn, "align").text = "center"
 
-        ET.SubElement(fav_btn, "description").text = "jf_fav_slide_v129"
+        ET.SubElement(fav_btn, "description").text = PATCH_TAG
         ET.SubElement(fav_btn, "top").text = orig_top
         ET.SubElement(fav_btn, "label").text = "$INFO[Window(Home).Property(Jellyfin.FavLabel)]"
         ET.SubElement(fav_btn, "onclick").text = "Dialog.Close(contextmenu)"
@@ -114,7 +142,6 @@ def patch_active_skin():
         ET.SubElement(fav_btn, "visible").text = "String.IsEqual(Window(Home).Property(Jellyfin.FavReady),true)"
         ET.SubElement(fav_btn, "ondown").text = "996"
 
-        # 4. Slide grouplist 996 down by btn_height whenever 9001 is visible
         anim = ET.SubElement(list_ctrl, "animation", {
             "effect": "slide",
             "end": f"0,{btn_height}",
@@ -132,7 +159,7 @@ def patch_active_skin():
 
         ET.indent(tree, space="    ")
         tree.write(xml_path, encoding="utf-8", xml_declaration=True)
-        notify("Patched DialogContextMenu.xml (v1.2.9)! Restart Kodi once.")
+        notify("Patched DialogContextMenu.xml (v1.3.0)! Restart Kodi once.")
         return True
     except Exception as e:
         notify(f"Patch error: {e}")
