@@ -12,6 +12,62 @@ import xbmcvfs
 SUPPORTED_TYPES = ("movie", "tvshow", "episode")
 CACHE_PROP = "context.jellyfin.favorite.creds"
 
+def log_diag(msg):
+    xbmc.log(f"[JF-FAV-DIAG] {msg}", xbmc.LOGINFO)
+
+def dump_diagnostics():
+    try:
+        cur_win = xbmcgui.getCurrentWindowId()
+        cur_dlg = xbmcgui.getCurrentWindowDialogId()
+        focused_ctrl = xbmc.getInfoLabel("System.CurrentControlID")
+        focused_win = xbmc.getInfoLabel("System.CurrentWindow")
+        container_id = xbmc.getInfoLabel("System.CurrentControl")
+
+        log_diag(f"=== CONTEXT MENU OPENED === win={cur_win} ({focused_win}) dlg={cur_dlg} focus_id={focused_ctrl} focus_label={container_id}")
+
+        # Probe standard ListItem, Container.ListItem, and explicit Home window container prefixes
+        prefixes = ["ListItem", "Container.ListItem"]
+        if focused_ctrl and focused_ctrl.isdigit():
+            prefixes.append(f"Container({focused_ctrl}).ListItem")
+
+        fields = [
+            "DBID", "DBTYPE", "Title", "Label", "OriginalTitle", "TVShowTitle",
+            "Season", "Episode", "Year", "IMDBNumber", "UniqueID(imdb)",
+            "UniqueID(tmdb)", "UniqueID(tvdb)", "UniqueID(jellyfin)",
+            "FileNameAndPath", "FolderPath", "Path", "FileName",
+            "Property(jellyfin_id)", "Property(JellyfinId)", "Property(item_id)",
+            "Property(ItemId)", "Property(id)", "Property(DBID)", "Property(widget)"
+        ]
+
+        for pfx in prefixes:
+            vals = {}
+            for f in fields:
+                v = xbmc.getInfoLabel(f"{pfx}.{f}").strip()
+                if v:
+                    vals[f] = v
+            log_diag(f"PREFIX [{pfx}]: {json.dumps(vals, ensure_ascii=False)}")
+
+        # Inspect jellyfin.db tables, columns, and sample rows
+        jf_db = os.path.join(xbmcvfs.translatePath("special://database/"), "jellyfin.db")
+        log_diag(f"jellyfin.db path={jf_db} exists={os.path.exists(jf_db)}")
+        if os.path.exists(jf_db):
+            conn = sqlite3.connect(jf_db)
+            cur = conn.cursor()
+            cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            tables = [r[0] for r in cur.fetchall()]
+            log_diag(f"jellyfin.db tables: {tables}")
+            for t in tables:
+                cur.execute(f"PRAGMA table_info({t})")
+                cols = [(r[1], r[2]) for r in cur.fetchall()]
+                cur.execute(f"SELECT COUNT(*) FROM {t}")
+                cnt = cur.fetchone()[0]
+                cur.execute(f"SELECT * FROM {t} LIMIT 2")
+                sample = cur.fetchall()
+                log_diag(f"TABLE [{t}] count={cnt} cols={cols} sample={sample}")
+            conn.close()
+    except Exception as e:
+        log_diag(f"Diagnostic dump error: {e}")
+
 def get_info(label):
     val = xbmc.getInfoLabel(f"Container.ListItem.{label}").strip()
     if not val:
@@ -124,6 +180,7 @@ def clear_state(win):
     win.clearProperty("Jellyfin.FavTitle")
 
 def check_status():
+    dump_diagnostics()
     win = xbmcgui.Window(10000)
     clear_state(win)
 
