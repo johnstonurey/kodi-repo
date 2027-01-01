@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+import sys
 import urllib.request
 import xbmc
 import xbmcgui
@@ -16,7 +17,6 @@ def get_info(label):
     return val
 
 def get_jellyfin_connection():
-    """Read Jellyfin server credentials from data.json once and cache in Window(Home) RAM."""
     win = xbmcgui.Window(10000)
     cached = win.getProperty(CACHE_PROP)
     if cached:
@@ -37,7 +37,6 @@ def get_jellyfin_connection():
         user_id = srv.get("UserId")
         token = srv.get("AccessToken")
 
-        # Check nested Users list if top-level token/user_id is missing or stale
         for u in srv.get("Users", []):
             if u.get("IsSignedInOffline") or u.get("AccessToken"):
                 user_id = u.get("Id") or user_id
@@ -54,7 +53,6 @@ def get_jellyfin_connection():
     return None
 
 def get_jellyfin_item_id(kodi_db_id, media_type):
-    """Translate Kodi DBID + media_type into a Jellyfin ItemId via jellyfin.db."""
     jf_db = os.path.join(xbmcvfs.translatePath("special://database/"), "jellyfin.db")
     if not os.path.exists(jf_db):
         return None
@@ -93,7 +91,7 @@ def jf_api_request(conn_info, endpoint, method="GET"):
     url = f"{conn_info['url']}{endpoint}"
     token = conn_info["token"]
     headers = {
-        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.1.6", Token="{token}"',
+        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.2.0", Token="{token}"',
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
@@ -102,53 +100,67 @@ def jf_api_request(conn_info, endpoint, method="GET"):
         body = resp.read().decode("utf-8")
         return json.loads(body) if body else {}
 
-def open_native_context_menu(reason="", notify=False):
-    if reason:
-        xbmc.log(f"[context.jellyfin.favorite] Fallback to native menu: {reason}", xbmc.LOGINFO)
-        if notify:
-            xbmcgui.Dialog().notification("JF Fav Debug", reason, xbmcgui.NOTIFICATION_INFO, 3000)
-    xbmc.executebuiltin("Action(ContextMenu)")
+def clear_state(win):
+    win.clearProperty("Jellyfin.FavReady")
+    win.clearProperty("Jellyfin.FavLabel")
+    win.clearProperty("Jellyfin.FavIsFav")
+    win.clearProperty("Jellyfin.FavItemId")
+    win.clearProperty("Jellyfin.FavTitle")
 
-def main():
+def check_status():
+    win = xbmcgui.Window(10000)
+    clear_state(win)
+
     db_type = get_info("DBTYPE").lower()
     db_id = get_info("DBID")
     title = get_info("Title") or "Item"
 
     if db_type not in SUPPORTED_TYPES or not db_id or not db_id.isdigit():
-        open_native_context_menu()
         return
 
     conn_info = get_jellyfin_connection()
     if not conn_info:
-        open_native_context_menu("data.json missing or incomplete", notify=True)
         return
 
     jf_id = get_jellyfin_item_id(db_id, db_type)
     if not jf_id:
-        open_native_context_menu(f"No JF ID for {db_type}:{db_id}", notify=True)
         return
 
     try:
         item_info = jf_api_request(conn_info, f"/Users/{conn_info['user_id']}/Items/{jf_id}")
         is_fav = bool(item_info.get("UserData", {}).get("IsFavorite", False))
+        win.setProperty("Jellyfin.FavLabel", "Remove from Favorites" if is_fav else "Add to Favorites")
+        win.setProperty("Jellyfin.FavIsFav", "true" if is_fav else "false")
+        win.setProperty("Jellyfin.FavItemId", jf_id)
+        win.setProperty("Jellyfin.FavTitle", title)
+        win.setProperty("Jellyfin.FavReady", "true")
     except Exception as e:
-        xbmcgui.Window(10000).clearProperty(CACHE_PROP)
-        open_native_context_menu(f"API error: {e}", notify=True)
+        win.clearProperty(CACHE_PROP)
+        xbmc.log(f"[context.jellyfin.favorite] Check status failed: {e}", xbmc.LOGERROR)
+
+def toggle_status():
+    win = xbmcgui.Window(10000)
+    jf_id = win.getProperty("Jellyfin.FavItemId")
+    is_fav = win.getProperty("Jellyfin.FavIsFav") == "true"
+    title = win.getProperty("Jellyfin.FavTitle") or "Item"
+
+    conn_info = get_jellyfin_connection()
+    if not conn_info or not jf_id:
         return
 
-    fav_label = "Remove from Favorites" if is_fav else "Add to Favorites"
-    choice = xbmcgui.Dialog().contextmenu([fav_label, "More Options..."])
-
-    if choice == 0:
-        method = "DELETE" if is_fav else "POST"
-        try:
-            jf_api_request(conn_info, f"/Users/{conn_info['user_id']}/FavoriteItems/{jf_id}", method=method)
-            msg = f"Removed {title} from Favorites" if is_fav else f"Added {title} to Favorites"
-            xbmcgui.Dialog().notification("Jellyfin", msg, xbmcgui.NOTIFICATION_INFO, 2500)
-        except Exception as e:
-            xbmcgui.Dialog().notification("Jellyfin", f"Toggle failed: {e}", xbmcgui.NOTIFICATION_ERROR, 3000)
-    elif choice == 1:
-        open_native_context_menu()
+    method = "DELETE" if is_fav else "POST"
+    try:
+        jf_api_request(conn_info, f"/Users/{conn_info['user_id']}/FavoriteItems/{jf_id}", method=method)
+        msg = f"Removed {title} from Favorites" if is_fav else f"Added {title} to Favorites"
+        xbmcgui.Dialog().notification("Jellyfin", msg, xbmcgui.NOTIFICATION_INFO, 2500)
+    except Exception as e:
+        xbmcgui.Dialog().notification("Jellyfin", f"Toggle failed: {e}", xbmcgui.NOTIFICATION_ERROR, 3000)
+    finally:
+        clear_state(win)
 
 if __name__ == "__main__":
-    main()
+    mode = sys.argv[1] if len(sys.argv) > 1 else "check"
+    if mode == "toggle":
+        toggle_status()
+    else:
+        check_status()
