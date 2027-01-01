@@ -1,8 +1,9 @@
 import os
 import xbmc
+import xbmcgui
 import xbmcvfs
 
-PATCH_TAG = "jf_fav_patch_v212"
+PATCH_TAG = "jf_fav_patch_v213"
 
 def find_dialog_xml():
     candidates = [
@@ -104,8 +105,29 @@ class SkinMonitor(xbmc.Monitor):
         if method in ("GUI.OnScreensaverDeactivated", "System.OnWake"):
             patch_dialog_xml()
 
+def track_home_focus():
+    if xbmcgui.getCurrentWindowId() != 10000:
+        return
+    if xbmc.getCondVisibility("Window.IsActive(contextmenu)"):
+        return
+    cid = xbmc.getInfoLabel("System.CurrentControlID").strip()
+    if not cid or not cid.isdigit() or int(cid) <= 0:
+        return
+    dbid = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.DBID").strip()
+    dbtype = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.DBTYPE").strip()
+    title = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.Title").strip() or xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.Label").strip()
+    if dbid and dbid.isdigit() and dbtype:
+        win = xbmcgui.Window(10000)
+        win.setProperty("Jellyfin.FavLastHomeCid", cid)
+        win.setProperty("Jellyfin.FavLastDbId", dbid)
+        win.setProperty("Jellyfin.FavLastDbType", dbtype)
+        win.setProperty("Jellyfin.FavLastTitle", title)
+
 if __name__ == "__main__":
     monitor = SkinMonitor()
     if patch_dialog_xml():
         xbmc.executebuiltin("ReloadSkin()")
-    monitor.waitForAbort()
+    while not monitor.abortRequested():
+        track_home_focus()
+        if monitor.waitForAbort(0.25):
+            break

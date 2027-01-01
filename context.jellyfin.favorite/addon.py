@@ -1,4 +1,3 @@
-import glob
 import json
 import os
 import re
@@ -11,7 +10,6 @@ import xbmcvfs
 
 SUPPORTED_TYPES = ("movie", "tvshow", "episode")
 CACHE_PROP = "context.jellyfin.favorite.creds"
-CONTAINERS_PROP = "context.jellyfin.favorite.containers"
 
 JF_TYPE_MAP = {
     "movie": ("Movie", "movie"),
@@ -19,58 +17,29 @@ JF_TYPE_MAP = {
     "episode": ("Episode", "episode"),
 }
 
-def discover_skin_containers():
-    win = xbmcgui.Window(10000)
-    cached = win.getProperty(CONTAINERS_PROP)
-    if cached:
-        try:
-            return json.loads(cached)
-        except Exception:
-            pass
-
-    ids = set()
-    skin_xml_dir = xbmcvfs.translatePath("special://skin/xml/")
-    pattern = re.compile(r"<control\b[^>]*\btype=[\"\x27](?:list|panel|fixedlist|wraplist)[\"\x27][^>]*\bid=[\"\x27](\d+)[\"\x27]|<control\b[^>]*\bid=[\"\x27](\d+)[\"\x27][^>]*\btype=[\"\x27](?:list|panel|fixedlist|wraplist)[\"\x27]", re.IGNORECASE)
-    for xml_file in glob.glob(os.path.join(skin_xml_dir, "*.xml")):
-        try:
-            with open(xml_file, "r", encoding="utf-8", errors="ignore") as f:
-                content = f.read()
-            for m in pattern.finditer(content):
-                cid = m.group(1) or m.group(2)
-                if cid and int(cid) > 0:
-                    ids.add(int(cid))
-        except Exception:
-            continue
-
-    result = sorted(ids)
-    win.setProperty(CONTAINERS_PROP, json.dumps(result))
-    return result
-
-def get_focused_home_widget_id():
-    for cid in discover_skin_containers():
-        if xbmc.getCondVisibility(f"Window(Home).Control.HasFocus({cid})"):
-            return str(cid)
-    try:
-        focus_id = xbmcgui.Window(10000).getFocusId()
-        if focus_id and focus_id > 0:
-            q = f"Window(Home).Container({focus_id}).ListItem.Label"
-            val = xbmc.getInfoLabel(q).strip()
-            if val and val != q:
-                return str(focus_id)
-    except Exception:
-        pass
-    return ""
-
 def get_active_prefixes():
-    prefixes = ["Container.ListItem", "ListItem"]
+    win = xbmcgui.Window(10000)
+    prefixes = []
     cur_win = xbmcgui.getCurrentWindowId()
     if cur_win == 10000:
-        widget_id = get_focused_home_widget_id()
-        if widget_id:
-            prefixes.insert(0, f"Window(Home).Container({widget_id}).ListItem")
-    elif cur_win == 10025:
+        tracked_cid = win.getProperty("Jellyfin.FavLastHomeCid").strip()
+        if tracked_cid:
+            prefixes.append(f"Window(Home).Container({tracked_cid}).ListItem")
+        for q in ("System.CurrentControlID", "Window(Home).CurrentControlID"):
+            cid = xbmc.getInfoLabel(q).strip()
+            if cid and cid.isdigit() and int(cid) > 0:
+                prefixes.append(f"Window(Home).Container({cid}).ListItem")
+        try:
+            fid = win.getFocusId()
+            if fid and fid > 0:
+                prefixes.append(f"Window(Home).Container({fid}).ListItem")
+        except Exception:
+            pass
+    prefixes.extend(["Container.ListItem", "ListItem"])
+    if cur_win == 10025:
         prefixes.extend(["Window(Videos).Container.ListItem", "Window(Videos).ListItem"])
-    return prefixes
+    seen = set()
+    return [p for p in prefixes if not (p in seen or seen.add(p))]
 
 def get_item_metadata():
     fields = ("DBID", "DBTYPE", "Title", "TVShowTitle", "Year", "Label", "FolderPath", "FileNameAndPath", "Path")
@@ -83,6 +52,14 @@ def get_item_metadata():
                 data[f] = val
         if data.get("DBID") or data.get("Label") or data.get("Title") or data.get("FileNameAndPath") or data.get("FolderPath"):
             return data
+    win = xbmcgui.Window(10000)
+    if xbmcgui.getCurrentWindowId() == 10000 and win.getProperty("Jellyfin.FavLastDbId"):
+        return {
+            "_prefix": "ServiceTracked",
+            "DBID": win.getProperty("Jellyfin.FavLastDbId"),
+            "DBTYPE": win.getProperty("Jellyfin.FavLastDbType"),
+            "Title": win.getProperty("Jellyfin.FavLastTitle"),
+        }
     return {}
 
 def get_jellyfin_connection():
@@ -159,7 +136,7 @@ def jf_api_request(conn_info, endpoint, method="GET"):
     url = f"{base}{endpoint}"
     token = conn_info["token"]
     headers = {
-        "Authorization": f"MediaBrowser Client=\"Kodi\", Device=\"Kodi\", DeviceId=\"context.jellyfin.favorite\", Version=\"2.1.2\", Token=\"{token}\"",
+        "Authorization": f"MediaBrowser Client=\"Kodi\", Device=\"Kodi\", DeviceId=\"context.jellyfin.favorite\", Version=\"2.1.3\", Token=\"{token}\"",
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
