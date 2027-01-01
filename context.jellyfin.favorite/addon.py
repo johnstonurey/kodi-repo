@@ -11,6 +11,7 @@ import xbmcvfs
 
 SUPPORTED_TYPES = ("movie", "tvshow", "episode")
 CACHE_PROP = "context.jellyfin.favorite.creds"
+SNAP_PROP = "context.jellyfin.favorite.last_item"
 
 JF_TYPE_MAP = {
     "movie": ("Movie", "movie"),
@@ -18,50 +19,83 @@ JF_TYPE_MAP = {
     "episode": ("Episode", "episode"),
 }
 
-META_FIELDS = (
-    "DBID", "DBTYPE", "Title", "TVShowTitle", "Year", "Label",
-    "IMDBNumber", "UniqueID(tmdb)", "UniqueID(imdb)", "UniqueID(tvdb)",
-    "FolderPath", "FileNameAndPath", "Path",
-)
+def extract_from_listitem(li):
+    if not li:
+        return {}
+    data = {
+        "Label": (li.getLabel() or "").strip(),
+        "Path": (li.getPath() or "").strip(),
+    }
+    try:
+        tag = li.getVideoInfoTag()
+        if tag:
+            dbid = tag.getDbId()
+            if dbid and dbid > 0:
+                data["DBID"] = str(dbid)
+            mtype = (tag.getMediaType() or "").strip().lower()
+            if mtype:
+                data["DBTYPE"] = mtype
+            title = (tag.getTitle() or "").strip()
+            if title:
+                data["Title"] = title
+            show_title = (tag.getTVShowTitle() or "").strip()
+            if show_title:
+                data["TVShowTitle"] = show_title
+            year = tag.getYear()
+            if year and year > 0:
+                data["Year"] = str(year)
+            imdb = (tag.getIMDBNumber() or "").strip()
+            if imdb:
+                data["IMDBNumber"] = imdb
+            for provider in ("tmdb", "imdb", "tvdb"):
+                uid = (tag.getUniqueID(provider) or "").strip()
+                if uid:
+                    data[f"UniqueID({provider})"] = uid
+    except Exception as e:
+        xbmc.log(f"[context.jellyfin.favorite] getVideoInfoTag error: {e}", xbmc.LOGDEBUG)
+    return {k: v for k, v in data.items() if v}
 
-def get_active_prefixes():
-    win = xbmcgui.Window(10000)
-    prefixes = []
-    cur_win = xbmcgui.getCurrentWindowId()
-    if cur_win == 10000:
-        tracked_cid = win.getProperty("Jellyfin.FavLastHomeCid").strip()
-        if tracked_cid:
-            prefixes.append(f"Window(Home).Container({tracked_cid}).ListItem")
-        for q in ("System.CurrentControlID", "Window(Home).CurrentControlID"):
-            cid = xbmc.getInfoLabel(q).strip()
-            if cid and cid.isdigit() and int(cid) > 0:
-                prefixes.append(f"Window(Home).Container({cid}).ListItem")
+def get_native_focused_item():
+    # 1. Check sys.listitem if invoked via native kodi.context.item
+    li = getattr(sys, "listitem", None)
+    if li:
+        meta = extract_from_listitem(li)
+        if meta:
+            meta["_src"] = "sys.listitem"
+            return meta
+
+    # 2. Query active window focused ControlList -> getSelectedItem() natively
+    for win_id in (xbmcgui.getCurrentWindowId(), 10025, 10000):
+        if win_id in (10106, 9999):
+            continue
         try:
-            fid = win.getFocusId()
-            if fid and fid > 0:
-                prefixes.append(f"Window(Home).Container({fid}).ListItem")
+            win = xbmcgui.Window(win_id)
+            ctrl = win.getFocus()
+            if hasattr(ctrl, "getSelectedItem"):
+                meta = extract_from_listitem(ctrl.getSelectedItem())
+                if meta:
+                    meta["_src"] = f"Window({win_id}).getFocus().getSelectedItem()"
+                    return meta
         except Exception:
             pass
-    prefixes.extend(["Container.ListItem", "ListItem"])
-    if cur_win == 10025:
-        prefixes.extend(["Window(Videos).Container.ListItem", "Window(Videos).ListItem"])
-    seen = set()
-    return [p for p in prefixes if not (p in seen or seen.add(p))]
 
-def get_item_metadata():
-    for pfx in get_active_prefixes():
-        data = {"_prefix": pfx}
-        for f in META_FIELDS:
+    # 3. Fallback to generic InfoLabels (works on library/plugin lists)
+    fields = ("DBID", "DBTYPE", "Title", "TVShowTitle", "Year", "Label", "IMDBNumber", "UniqueID(tmdb)", "UniqueID(imdb)", "UniqueID(tvdb)", "FolderPath", "FileNameAndPath", "Path")
+    for pfx in ("Container.ListItem", "ListItem"):
+        meta = {"_src": pfx}
+        for f in fields:
             q = f"{pfx}.{f}"
             val = xbmc.getInfoLabel(q).strip()
             if val and val != q:
-                data[f] = val
-        if any(data.get(k) for k in ("DBID", "Title", "Label", "IMDBNumber", "UniqueID(tmdb)", "FileNameAndPath", "FolderPath")):
-            return data
-    win = xbmcgui.Window(10000)
-    if xbmcgui.getCurrentWindowId() == 10000 and win.getProperty("Jellyfin.FavLastSnapshot"):
+                meta[f] = val
+        if any(meta.get(k) for k in ("DBID", "DBTYPE", "Title", "Label", "IMDBNumber", "UniqueID(tmdb)", "Path")):
+            return meta
+
+    # 4. Fallback to pre-contextmenu snapshot captured natively by service.py
+    raw_snap = xbmcgui.Window(10000).getProperty(SNAP_PROP)
+    if raw_snap:
         try:
-            return json.loads(win.getProperty("Jellyfin.FavLastSnapshot"))
+            return json.loads(raw_snap)
         except Exception:
             pass
     return {}
@@ -140,7 +174,7 @@ def jf_api_request(conn_info, endpoint, method="GET"):
     url = f"{base}{endpoint}"
     token = conn_info["token"]
     headers = {
-        "Authorization": f"MediaBrowser Client=\"Kodi\", Device=\"Kodi\", DeviceId=\"context.jellyfin.favorite\", Version=\"2.1.4\", Token=\"{token}\"",
+        "Authorization": f"MediaBrowser Client=\"Kodi\", Device=\"Kodi\", DeviceId=\"context.jellyfin.favorite\", Version=\"2.2.0\", Token=\"{token}\"",
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
@@ -199,12 +233,21 @@ def check_status():
     clear_state(win)
 
     cur_win = xbmcgui.getCurrentWindowId()
-    meta = get_item_metadata()
+    meta = get_native_focused_item()
     container_folder = xbmc.getInfoLabel("Container.FolderPath").strip()
 
     db_type = meta.get("DBTYPE", "").lower()
     db_id = meta.get("DBID", "")
     title = meta.get("Title") or meta.get("Label") or "Item"
+
+    if not db_id or not db_id.isdigit():
+        for p in (container_folder, meta.get("FolderPath", ""), meta.get("FileNameAndPath", ""), meta.get("Path", "")):
+            m = re.search(r"videodb://(?:movies|tvshows)/titles/(\d+)", p)
+            if m:
+                db_id = m.group(1)
+                if not db_type:
+                    db_type = "tvshow" if "/tvshows/" in p else "movie"
+                break
 
     jf_id, is_fav = lookup_db_item(db_id, db_type) if (db_id and db_type in SUPPORTED_TYPES) else (None, None)
     match_src = "jellyfin.db" if jf_id else "none"

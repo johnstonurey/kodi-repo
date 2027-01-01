@@ -4,12 +4,8 @@ import xbmc
 import xbmcgui
 import xbmcvfs
 
-PATCH_TAG = "jf_fav_patch_v214"
-SNAP_FIELDS = (
-    "DBID", "DBTYPE", "Title", "TVShowTitle", "Year", "Label",
-    "IMDBNumber", "UniqueID(tmdb)", "UniqueID(imdb)", "UniqueID(tvdb)",
-    "FolderPath", "FileNameAndPath", "Path",
-)
+PATCH_TAG = "jf_fav_patch_v220"
+SNAP_PROP = "context.jellyfin.favorite.last_item"
 
 def find_dialog_xml():
     candidates = [
@@ -111,30 +107,60 @@ class SkinMonitor(xbmc.Monitor):
         if method in ("GUI.OnScreensaverDeactivated", "System.OnWake"):
             patch_dialog_xml()
 
-def track_home_focus():
-    if xbmcgui.getCurrentWindowId() != 10000:
-        return
+def capture_native_focus():
     if xbmc.getCondVisibility("Window.IsActive(contextmenu)"):
         return
-    cid = xbmc.getInfoLabel("System.CurrentControlID").strip()
-    if not cid or not cid.isdigit() or int(cid) <= 0:
+    win_id = xbmcgui.getCurrentWindowId()
+    if win_id in (10106, 9999):
         return
-    snap = {"_prefix": f"ServiceTracked({cid})"}
-    for f in SNAP_FIELDS:
-        q = f"Window(Home).Container({cid}).ListItem.{f}"
-        val = xbmc.getInfoLabel(q).strip()
-        if val and val != q:
-            snap[f] = val
-    if any(snap.get(k) for k in ("DBID", "Title", "Label", "IMDBNumber", "UniqueID(tmdb)", "FileNameAndPath", "FolderPath")):
-        win = xbmcgui.Window(10000)
-        win.setProperty("Jellyfin.FavLastHomeCid", cid)
-        win.setProperty("Jellyfin.FavLastSnapshot", json.dumps(snap))
+    try:
+        win = xbmcgui.Window(win_id)
+        ctrl = win.getFocus()
+        if not hasattr(ctrl, "getSelectedItem"):
+            return
+        li = ctrl.getSelectedItem()
+        if not li:
+            return
+        snap = {
+            "_src": f"NativeFocus(win={win_id},ctrl={ctrl.getId()})",
+            "Label": (li.getLabel() or "").strip(),
+            "Path": (li.getPath() or "").strip(),
+        }
+        tag = li.getVideoInfoTag()
+        if tag:
+            dbid = tag.getDbId()
+            if dbid and dbid > 0:
+                snap["DBID"] = str(dbid)
+            mtype = (tag.getMediaType() or "").strip().lower()
+            if mtype:
+                snap["DBTYPE"] = mtype
+            title = (tag.getTitle() or "").strip()
+            if title:
+                snap["Title"] = title
+            show_title = (tag.getTVShowTitle() or "").strip()
+            if show_title:
+                snap["TVShowTitle"] = show_title
+            year = tag.getYear()
+            if year and year > 0:
+                snap["Year"] = str(year)
+            imdb = (tag.getIMDBNumber() or "").strip()
+            if imdb:
+                snap["IMDBNumber"] = imdb
+            for provider in ("tmdb", "imdb", "tvdb"):
+                uid = (tag.getUniqueID(provider) or "").strip()
+                if uid:
+                    snap[f"UniqueID({provider})"] = uid
+        snap = {k: v for k, v in snap.items() if v}
+        if len(snap) > 1:
+            xbmcgui.Window(10000).setProperty(SNAP_PROP, json.dumps(snap))
+    except Exception:
+        pass
 
 if __name__ == "__main__":
     monitor = SkinMonitor()
     if patch_dialog_xml():
         xbmc.executebuiltin("ReloadSkin()")
     while not monitor.abortRequested():
-        track_home_focus()
+        capture_native_focus()
         if monitor.waitForAbort(0.25):
             break
