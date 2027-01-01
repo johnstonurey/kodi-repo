@@ -2,7 +2,7 @@ import os
 import xbmc
 import xbmcvfs
 
-PATCH_TAG = "jf_fav_patch_v207"
+PATCH_TAG = "jf_fav_patch_v208"
 
 def find_dialog_xml():
     candidates = [
@@ -50,17 +50,17 @@ def patch_dialog_xml():
     if "<onload>" not in modified:
         idx = modified.find(">", modified.find("<window"))
         if idx != -1:
-            modified = modified[:bw1] + "\n\t<onload>RunScript(context.jellyfin.favorite,check)</onload>" + modified[idx+1:]
+            modified = modified[:idx+1] + "\n\t<onload>RunScript(context.jellyfin.favorite,check)</onload>" + modified[idx+1:]
 
-    modified = modified.replace('<param name="height" value="455" />', '<param name="height" value="520" />', 1)
+    modified = modified.replace("<param name=\"height\" value=\"455\" />", "<param name=\"height\" value=\"520\" />", 1)
 
     modified = modified.replace(
-        '<control type="image" id="998">',
-        '<control type="image" id="998">\n\t\t\t<animation effect="slide" start="0,0" end="0,65" time="0" condition="!String.IsEmpty(Window(Home).Property(Jellyfin.FavReady))">Conditional</animation>',
+        "<control type=\"image\" id=\"998\">",
+        "<control type=\"image\" id=\"998\">\n\t\t\t<animation effect=\"slide\" start=\"0,0\" end=\"0,65\" time=\"0\" condition=\"!String.IsEmpty(Window(Home).Property(Jellyfin.FavReady))\">Conditional</animation>",
         1,
     )
 
-    button_8001 = (
+    button_9001 = (
         f"<!-- {PATCH_TAG} -->\n"
         "\t\t<control type=\"button\" id=\"9001\">\n"
         "\t\t\t<left>0</left>\n"
@@ -86,7 +86,7 @@ def patch_dialog_xml():
         "\t\t<control type=\"grouplist\" id=\"996\">\n"
         "\t\t\t<animation effect=\"slide\" start=\"0,0\" end=\"0,65\" time=\"0\" condition=\"!String.IsEmpty(Window(Home).Property(Jellyfin.FavReady))\">Conditional</animation>"
     )
-    modified = modified.replace("<control type=\"grouplist\" id=\"996\">", button_8001, 1)
+    modified = modified.replace("<control type=\"grouplist\" id=\"996\">", button_9001, 1)
 
     if modified != current_raw:
         try:

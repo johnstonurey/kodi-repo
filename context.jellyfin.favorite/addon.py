@@ -92,7 +92,7 @@ def get_jellyfin_connection():
                     break
         if addr and user_id and token:
             creds = {"url": addr.rstrip("/"), "user_id": user_id, "token": token}
-            win.setProperty(CACHE_ÇPROP, json.dumps(creds))
+            win.setProperty(CACHE_PROP, json.dumps(creds))
             return creds
     except Exception as e:
         xbmc.log(f"[context.jellyfin.favorite] Failed reading data.json: {e}", xbmc.LOGERROR)
@@ -134,10 +134,11 @@ def lookup_db_item(kodi_db_id, media_type):
         return None, None
 
 def jf_api_request(conn_info, endpoint, method="GET"):
-    url = f"{conn_info['url']}{endpoint}"
+    base = conn_info["url"]
+    url = f"{base}{endpoint}"
     token = conn_info["token"]
     headers = {
-        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="2.0.7", Token="{token}"',
+        "Authorization": f"MediaBrowser Client=\"Kodi\", Device=\"Kodi\", DeviceId=\"context.jellyfin.favorite\", Version=\"2.0.8\", Token=\"{token}\"",
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
@@ -197,12 +198,12 @@ def check_status():
         conn_info = get_jellyfin_connection()
         if not conn_info:
             return
-
         try:
-            item_info = jf_api_request(conn_info, f"/Users/{conn_info['user_id']}/Items/{jf_id}")
+            uid = conn_info["user_id"]
+            item_info = jf_api_request(conn_info, f"/Users/{uid}/Items/{jf_id}")
             is_fav = bool((item_info.get("UserData") or {}).get("IsFavorite", False))
         except Exception as e:
-            win.clearProperty(CACHE_ÇPROP)
+            win.clearProperty(CACHE_PROP)
             xbmc.log(f"[context.jellyfin.favorite] Check status failed: {e}", xbmc.LOGERROR)
             return
 
@@ -226,7 +227,8 @@ def toggle_status():
 
     method = "DELETE" if is_fav else "POST"
     try:
-        jf_api_request(conn_info, f"/Users/{conn_info['user_id']}/FavoriteItems/{jf_id}", method=method)
+        uid = conn_info["user_id"]
+        jf_api_request(conn_info, f"/Users/{uid}/FavoriteItems/{jf_id}", method=method)
         msg = f"Removed {title} from Favorites" if is_fav else f"Added {title} to Favorites"
         xbmcgui.Dialog().notification("Jellyfin", msg, xbmcgui.NOTIFICATION_INFO, 2500)
     except Exception as e:
@@ -235,7 +237,7 @@ def toggle_status():
         clear_state(win)
 
 if __name__ == "__main__":
-    mone = sys.argv[1] if len(sys.argv) > 1 else "check"
+    mode = sys.argv[1] if len(sys.argv) > 1 else "check"
     if mode == "toggle":
         toggle_status()
     else:
