@@ -18,43 +18,41 @@ def log_diag(msg):
 def dump_diagnostics():
     try:
         cur_win = xbmcgui.getCurrentWindowId()
-        cur_dlg = xbmcgui.getCurrentWindowDialogId()
-        win_prefix = f"Window({cur_win})."
+        win_name = "Home" if cur_win == 10000 else ("Videos" if cur_win == 10025 else str(cur_win))
+        log_diag(f"=== DIAG4 === win={cur_win} ({win_name})")
 
-        # 1. Check standard and Window(cur_win)-scoped ListItem / Container.ListItem
-        for base in ("ListItem", "Container.ListItem", f"{win_prefix}ListItem", f"{win_prefix}Container.ListItem"):
+        # 1. Check Window(Home/Videos).ListItem and Window(Home/Videos).Container.ListItem
+        for base in ("ListItem", "Container.ListItem", f"Window({win_name}).ListItem", f"Window({win_name}).Container.ListItem"):
             vals = {}
             for f in ("DBID", "DBTYPE", "Label", "Title", "TVShowTitle", "Season", "Episode", "FolderPath", "FileNameAndPath", "Path"):
-                v = xbmc.getInfoLabel(f"{base}.{f}").strip()
-                if v:
+                q = f"{base}.{f}"
+                v = xbmc.getInfoLabel(q).strip()
+                if v and v != q:
                     vals[f] = v
             if vals:
-                log_diag(f"DIAG3 [{base}]: {json.dumps(vals, ensure_ascii=False)}")
+                log_diag(f"DIAG4 [{base}]: {json.dumps(vals, ensure_ascii=False)}")
 
-        # 2. Scan widget container IDs on Window(10000) specifically using Window(10000).Container(id)
+        # 2. Check Window(Home).Container(<id>) for non-echoing labels only
         if cur_win == 10000:
-            candidate_ids = set()
             skin_dir = xbmcvfs.translatePath("special://skin/xml/")
+            ids = set()
             if os.path.exists(skin_dir):
                 for fname in os.listdir(skin_dir):
                     if fname.endswith(".xml"):
-                        try:
-                            with open(os.path.join(skin_dir, fname), "r", encoding="utf-8", errors="ignore") as f:
-                                for m in re.finditer(r'id="(\d+)"', f.read()):
-                                    candidate_ids.add(int(m.group(1)))
-                        except Exception:
-                            pass
-            for cid in sorted(candidate_ids):
-                lbl = xbmc.getInfoLabel(f"Window(10000).Container({cid}).ListItem.Label").strip()
-                if lbl:
-                    has_focus = xbmc.getCondVisibility(f"Window(10000).Control.HasFocus({cid})")
-                    dbid = xbmc.getInfoLabel(f"Window(10000).Container({cid}).ListItem.DBID").strip()
-                    dbtype = xbmc.getInfoLabel(f"Window(10000).Container({cid}).ListItem.DBTYPE").strip()
-                    fpath = xbmc.getInfoLabel(f"Window(10000).Container({cid}).ListItem.FolderPath").strip()
-                    fnpath = xbmc.getInfoLabel(f"Window(10000).Container({cid}).ListItem.FileNameAndPath").strip()
-                    log_diag(f"DIAG3 WIN10000_CONT id={cid} focus={has_focus} label={lbl!r} dbid={dbid!r} dbtype={dbtype!r} fpath={fpath!r} fnpath={fnpath!r}")
+                        with open(os.path.join(skin_dir, fname), "r", encoding="utf-8", errors="ignore") as f:
+                            ids.update(int(m.group(1)) for m in re.finditer(r'id="(\d+)"', f.read()))
+            for cid in sorted(ids):
+                q = f"Window(Home).Container({cid}).ListItem.Label"
+                lbl = xbmc.getInfoLabel(q).strip()
+                if lbl and lbl != q:
+                    focus = xbmc.getCondVisibility(f"Window(Home).Control.HasFocus({cid})")
+                    dbid = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.DBID").strip()
+                    dbtype = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.DBTYPE").strip()
+                    fpath = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.FolderPath").strip()
+                    fnpath = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.FileNameAndPath").strip()
+                    log_diag(f"DIAG4 HOME_CONT id={cid} focus={focus} label={lbl!r} dbid={dbid!r} dbtype={dbtype!r} fpath={fpath!r} fnpath={fnpath!r}")
     except Exception as e:
-        log_diag(f"DIAG3 error: {e}")
+        log_diag(f"DIAG4 error: {e}")
 
 def get_info(label):
     val = xbmc.getInfoLabel(f"Container.ListItem.{label}").strip()
