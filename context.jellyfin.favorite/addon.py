@@ -3,6 +3,7 @@ import os
 import re
 import sqlite3
 import sys
+import urllib.parse
 import urllib.request
 import xbmc
 import xbmcgui
@@ -12,28 +13,9 @@ SUPPORTED_TYPES = ("movie", "tvshow", "episode")
 CACHE_PROP = "context.jellyfin.favorite.creds"
 
 def get_info(label):
-    queries = [
-        f"ListItem.{label}",
-        f"Container.ListItem.{label}",
-        f"Window(Videos).ListItem.{label}",
-        f"Window(Home).ListItem.{label}",
-    ]
-    try:
-        home_focus = xbmcgui.Window(10000).getFocusId()
-        if home_focus:
-            queries.insert(0, f"Window(Home).Container({home_focus}).ListItem.{label}")
-    except Exception:
-        pass
-    try:
-        vid_focus = xbmcgui.Window(10025).getFocusId()
-        if vid_focus:
-            queries.insert(0, f"Window(Videos).Container({vid_focus}).ListItem.{label}")
-    except Exception:
-        pass
-
-    for q in queries:
-        val = xbmc.getInfoLabel(q).strip()
-        if val and val != q:
+    for prefix in ("Container.ListItem", "ListItem"):
+        val = xbmc.getInfoLabel(f"{prefix}.{label}").strip()
+        if val and not val.startswith(prefix):
             return val
     return ""
 
@@ -73,11 +55,20 @@ def get_jellyfin_connection():
         xbmc.log(f"[context.jellyfin.favorite] Failed reading data.json: {e}", xbmc.LOGERROR)
     return None
 
-def get_jellyfin_item_id(kodi_db_id, media_type):
-    for prop in ("Property(jellyfin_id)", "Property(jellyfinid)", "UniqueID(jellyfin)", "UniqueID(emby)"):
-        direct_id = get_info(prop)
-        if direct_id and len(direct_id) >= 16:
-            return direct_id
+def get_jellyfin_item_id(kodi_db_id, media_type, path):
+    if path and "plugin.video.jellyfin" in path:
+        if "?" in path:
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
+            for key in ("id", "item_id", "itemid", "jellyfin_id"):
+                vals = qs.get(key)
+                if vals and re.fullmatch(r"[0-9a-fA-F]{32}", vals[0]):
+                    return vals[0]
+        m = re.search(r"([0-9a-fA-F]{32})", path)
+        if m:
+            return m.group(1)
+
+    if not kodi_db_id or not kodi_db_id.isdigit():
+        return None
 
     jf_db = os.path.join(xbmcvfs.translatePath("special://database/"), "jellyfin.db")
     if not os.path.exists(jf_db):
@@ -117,7 +108,7 @@ def jf_api_request(conn_info, endpoint, method="GET"):
     url = f"{conn_info['url']}{endpoint}"
     token = conn_info["token"]
     headers = {
-        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.3.0", Token="{token}"',
+        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.3.1", Token="{token}"',
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
@@ -139,31 +130,23 @@ def check_status():
 
     db_type = get_info("DBTYPE").lower()
     db_id = get_info("DBID")
-    title = get_info("Title") or "Item"
+    title = get_info("Title") or get_info("Label") or "Item"
     path = get_info("FolderPath") or get_info("FileNameAndPath")
 
-    if not db_id or not db_id.isdigit():
-        m = re.search(r"videodb://(?:movies|tvshows)/titles/(\d+)", path)
-        if m:
-            db_id = m.group(1)
-            if not db_type:
-                db_type = "tvshow" if "/tvshows/" in path else "movie"
-
-    if db_type not in SUPPORTED_TYPES or not db_id or not db_id.isdigit():
+    if db_type not in SUPPORTED_TYPES and "plugin.video.jellyfin" not in path:
         return
 
     conn_info = get_jellyfin_connection()
     if not conn_info:
         return
 
-    jf_id = get_jellyfin_item_id(db_id, db_type)
+    jf_id = get_jellyfin_item_id(db_id, db_type, path)
     if not jf_id:
         return
 
     try:
         item_info = jf_api_request(conn_info, f"/Users/{conn_info['user_id']}/Items/{jf_id}")
-        user_data = item_info.get("UserData") or {}
-        is_fav = bool(user_data.get("IsFavorite", False))
+        is_fav = bool((item_info.get("UserData") or {}).get("IsFavorite", False))
         win.setProperty("Jellyfin.FavLabel", "Remove from Favorites" if is_fav else "Add to Favorites")
         win.setProperty("Jellyfin.FavIsFav", "true" if is_fav else "false")
         win.setProperty("Jellyfin.FavItemId", jf_id)
