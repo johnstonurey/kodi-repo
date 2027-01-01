@@ -12,10 +12,22 @@ SUPPORTED_TYPES = ("movie", "tvshow", "episode")
 CACHE_PROP = "context.jellyfin.favorite.creds"
 
 def get_info(label):
-    val = xbmc.getInfoLabel(f"Container.ListItem.{label}").strip()
-    if not val:
-        val = xbmc.getInfoLabel(f"ListItem.{label}").strip()
-    return val
+    queries = [
+        f"ListItem.{label}",
+        f"Container.ListItem.{label}",
+        f"Window(Home).ListItem.{label}",
+        f"Window(Videos).ListItem.{label}",
+    ]
+    # Also check the active widget container ID on Window(Home) (used by FENtastic Plus widgets)
+    home_ctrl = xbmc.getInfoLabel("Window(Home).Property(SkinWidgets_Focus)") or xbmc.getInfoLabel("System.CurrentControlID")
+    if home_ctrl and home_ctrl.isdigit():
+        queries.append(f"Window(Home).Container({home_ctrl}).ListItem.{label}")
+
+    for q in queries:
+        val = xbmc.getInfoLabel(q).strip()
+        if val and val != q:
+            return val
+    return ""
 
 def get_jellyfin_connection():
     win = xbmcgui.Window(10000)
@@ -54,7 +66,6 @@ def get_jellyfin_connection():
     return None
 
 def get_jellyfin_item_id(kodi_db_id, media_type):
-    # 1. Check if ListItem already carries a Jellyfin ID property or UniqueID
     for prop in ("Property(jellyfin_id)", "Property(jellyfinid)", "UniqueID(jellyfin)", "UniqueID(emby)"):
         direct_id = get_info(prop)
         if direct_id and len(direct_id) >= 16:
@@ -98,7 +109,7 @@ def jf_api_request(conn_info, endpoint, method="GET"):
     url = f"{conn_info['url']}{endpoint}"
     token = conn_info["token"]
     headers = {
-        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.2.4", Token="{token}"',
+        "Authorization": f'MediaBrowser Client="Kodi", Device="Kodi", DeviceId="context.jellyfin.favorite", Version="1.2.5", Token="{token}"',
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
@@ -113,10 +124,6 @@ def clear_state(win):
     win.clearProperty("Jellyfin.FavIsFav")
     win.clearProperty("Jellyfin.FavItemId")
     win.clearProperty("Jellyfin.FavTitle")
-
-def debug_toast(msg):
-    xbmc.log(f"[context.jellyfin.favorite] {msg}", xbmc.LOGINFO)
-    xbmcgui.Dialog().notification("JF Fav Debug", msg, xbmcgui.NOTIFICATION_INFO, 3500)
 
 def check_status():
     win = xbmcgui.Window(10000)
@@ -135,17 +142,14 @@ def check_status():
                 db_type = "tvshow" if "/tvshows/" in path else "movie"
 
     if db_type not in SUPPORTED_TYPES or not db_id or not db_id.isdigit():
-        debug_toast(f"Skip: type='{db_type}' id='{db_id}'")
         return
 
     conn_info = get_jellyfin_connection()
     if not conn_info:
-        debug_toast("No Jellyfin creds")
         return
 
     jf_id = get_jellyfin_item_id(db_id, db_type)
     if not jf_id:
-        debug_toast(f"No JF ID for {db_type}:{db_id}")
         return
 
     try:
@@ -161,7 +165,7 @@ def check_status():
             xbmc.executebuiltin("SetFocus(9001)")
     except Exception as e:
         win.clearProperty(CACHE_PROP)
-        debug_toast(f"API err: {e}")
+        xbmc.log(f"[context.jellyfin.favorite] Check status failed: {e}", xbmc.LOGERROR)
 
 def toggle_status():
     win = xbmcgui.Window(10000)
