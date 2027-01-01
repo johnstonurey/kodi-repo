@@ -20,7 +20,7 @@ jobs:
       - name: Package add-ons and generate addons.xml
         run: |
           python3 - << 'EOF'
-          import os, hashlib, zipfile, xml.etree.ElementTree as ET
+          import os, hashlib, shutil, zipfile, xml.etree.ElementTree as ET
 
           os.makedirs("dist", exist_ok=True)
           addons_root = ET.Element("addons")
@@ -43,6 +43,9 @@ jobs:
                           for filename in filenames:
                               filepath = os.path.join(foldername, filename)
                               zf.write(filepath, filepath)
+
+                  if addon_id.startswith("repository."):
+                      shutil.copy2(zip_path, os.path.join("dist", f"{addon_id}-{version}.zip"))
 
           xml_bytes = b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + ET.tostring(addons_root, encoding="utf-8")
           with open("dist/addons.xml", "wb") as f:
