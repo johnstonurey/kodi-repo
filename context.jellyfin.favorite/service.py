@@ -79,7 +79,7 @@ def fetch_favorite_status(conn_info, jf_id):
     token = conn_info["token"]
     url = f"{base}/Users/{uid}/Items/{jf_id}"
     headers = {
-        "Authorization": f"MediaBrowser Client=\"Kodi\", Device=\"Kodi\", DeviceId=\"context.jellyfin.favorite\", Version=\"3.2.0\", Token=\"{token}\"",
+        "Authorization": f"MediaBrowser Client=\"Kodi\", Device=\"Kodi\", DeviceId=\"context.jellyfin.favorite\", Version=\"3.2.1\", Token=\"{token}\"",
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
@@ -109,26 +109,39 @@ def probe_focused_item():
             info["src"] = pfx
             break
 
-    # 2. If still empty (e.g. Home widgets), inspect native Window focus control & child controls
+    # 2. Home screen widget fallback: check focused control and probe active child container IDs
     if info["dbid"] <= 0 and not info["dbtype"]:
         try:
             w = xbmcgui.Window(win_id if win_id not in (10106, 9999) else 10000)
             ctrl = w.getFocus()
-            info["focus_type"] = type(ctrl).__name__
-            info["focus_id"] = ctrl.getId()
+            fid = ctrl.getId()
+            info["focus_id"] = fid
+            info["sys_cid"] = xbmc.getInfoLabel("System.CurrentControlID").strip()
             if hasattr(ctrl, "getSelectedItem"):
                 li = ctrl.getSelectedItem()
                 if li:
-                    tag = li.getVideoInfoTag()
-                    info["dbid"] = int(tag.getDbId() or 0) if tag else 0
-                    info["dbtype"] = (tag.getMediaType() or "").strip().lower() if tag else ""
-                    info["title"] = (tag.getTitle() or li.getLabel() or "").strip() if tag else (li.getLabel() or "").strip()
-                    info["path"] = (li.getPath() or "").strip()
-                    info["src"] = f"getFocus({ctrl.getId()})" 
+                    info["li_label"] = li.getLabel()
+                    info["li_path"] = li.getPath()
+                    info["li_pos"] = ctrl.getSelectedPosition()
+            # Probe child containers of focused widget row (e.g. fid=19011 -> 190110..190119 or +1000/+2000)
+            candidates = [fid]
+            if info["sys_cid"].isdigit():
+                candidates.append(int(info["sys_cid"]))
+            candidates.extend(range(fid * 10, fid * 10 + 10))
+            candidates.extend([fid + 1000, fid + 2000, fid + 100, fid + 1])
+            for cid in candidates:
+                dbid_s = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.DBID").strip()
+                dbtype_s = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.DBTYPE").strip().lower()
+                if (dbid_s.isdigit() and int(dbid_s) > 0) or dbtype_s:
+                    info["dbid"] = int(dbid_s) if dbid_s.isdigit() else 0
+                    info["dbtype"] = dbtype_s
+                    info["title"] = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.Title").strip() or xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.Label").strip()
+                    info["path"] = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.Path").strip()
+                    info["src"] = f"Window(Home).Container({cid})"
+                    break
         except Exception as e:
             info["focus_err"] = str(e)
 
-    # 3. Parse videodb:// path if dbid missing
     if info["dbid"] <= 0 and info["path"]:
         m = re.search(r"videodb://(movies|tvshows)/titles/(\d+)(?:/(\d+)/(\d+))?", info["path"])
         if m:
