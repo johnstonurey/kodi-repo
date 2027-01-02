@@ -1,19 +1,20 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="context.jellyfin.favorite" name="Jellyfin Favorite" version="3.1.0" provider-name="Custom">
+<addon id="context.jellyfin.favorite" name="Jellyfin Favorite" version="3.2.0" provider-name="Custom">
     <requires>
         <import addon="xbmc.python" version="3.0.0"/>
     </requires>
+    <extension point="xbmc.service" library="service.py"/>
     <extension point="kodi.context.item">
         <menu id="kodi.core.main">
             <item library="addon.py">
-                <label>JF Check Favorite</label>
-                <visible>String.IsEqual(ListItem.DBTYPE,movie) | String.IsEqual(ListItem.DBTYPE,tvshow) | String.IsEqual(ListItem.DBTYPE,episode) | String.StartsWith(ListItem.Path,videodb://) | String.StartsWith(ListItem.FolderPath,videodb://)</visible>
+                <label>$INFO[Window(Home).Property(Jellyfin.FavLabel)]</label>
+                <visible>!String.IsEmpty(Window(Home).Property(Jellyfin.FavLabel))</visible>
             </item>
         </menu>
     </extension>
     <extension point="xbmc.addon.metadata">
-        <summary lang="en_GB">Milestone 2: Live Jellyfin IsFavorite Status Check</summary>
-        <description lang="en_GB">Resolves Jellyfin ID and queries live IsFavorite status from Jellyfin server.</description>
+        <summary lang="en_GB">Milestone 3: Dynamic context-open Jellyfin favorite check</summary>
+        <description lang="en_GB">Detects context menu open, resolves Jellyfin ID and live IsFavorite status, and logs result.</description>
         <platform>all</platform>
     </extension>
 </addon>
