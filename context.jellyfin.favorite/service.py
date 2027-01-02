@@ -215,7 +215,7 @@ def on_context_opened():
     home_win.setProperty("Jellyfin.FavLabel", label)
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     xbmc.log(
-        f"[JF-M3] Context opened ({elapsed_ms}ms) via {info.get("src")} -> type={mtype!r} kodi_id={dbid} jf_id={jf_id!r} name={jf_name!r} IsFavorite={is_fav} label={label!r}",
+        f"[JF-M3] Context opened ({elapsed_ms}ms) via {info.get('src')} -> type={mtype!r} kodi_id={dbid} jf_id={jf_id!r} name={jf_name!r} IsFavorite={is_fav} label={label!r}",
         xbmc.LOGINFO,
     )
 
