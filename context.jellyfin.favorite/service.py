@@ -1,3 +1,4 @@
+import glob
 import json
 import os
 import re
@@ -9,11 +10,44 @@ import xbmcgui
 import xbmcvfs
 
 CACHE_PROP = "context.jellyfin.favorite.creds"
+DEFAULT_LABEL = "Toggle Jellyfin Favorite Status"
 JF_TYPE_MAP = {
     "movie": ("Movie", "movie"),
     "tvshow": ("Series", "tvshow"),
     "episode": ("Episode", "episode"),
 }
+_WIDGET_IDS_CACHE = None
+
+def valid_info(val):
+    if not val:
+        return ""
+    v = val.strip()
+    if not v or ("(" in v and ")" in v and "ListItem." in v):
+        return ""
+    return v
+
+def discover_home_widget_ids():
+    global _WIDGET_IDS_CACHE
+    if _WIDGET_IDS_CACHE is not None:
+        return _WIDGET_IDS_CACHE
+    ids = []
+    seen = set()
+    xml_dir = xbmcvfs.translatePath("special://skin/xml/")
+    if xml_dir and os.path.isdir(xml_dir):
+        for path in sorted(glob.glob(os.path.join(xml_dir, "script-fentastic-widget_*.xml"))): 
+            try:
+                with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                    raw = f.read()
+                for m in re.finditer(r"<control\s+type=\"(?:list|panel|fixedlist|wraplist)\"\s+id=\"(\d+)\"", raw):
+                    cid = int(m.group(1))
+                    if cid not in seen:
+                        seen.add(cid)
+                        ids.append(cid)
+            except Exception:
+                pass
+    _WIDGET_IDS_CACHE = ids
+    xbmc.log(f"[JF-M3] Discovered home widget container IDs: {ids}", xbmc.LOGINFO)
+    return ids
 
 def get_jellyfin_connection():
     win = xbmcgui.Window(10000)
@@ -79,7 +113,7 @@ def fetch_favorite_status(conn_info, jf_id):
     token = conn_info["token"]
     url = f"{base}/Users/{uid}/Items/{jf_id}"
     headers = {
-        "Authorization": f"MediaBrowser Client=\"Kodi\", Device=\"Kodi\", DeviceId=\"context.jellyfin.favorite\", Version=\"3.2.1\", Token=\"{token}\"",
+        "Authorization": f"MediaBrowser Client=\"Kodi\", Device=\"Kodi\", DeviceId=\"context.jellyfin.favorite\", Version=\"3.3.0\", Token=\"{token}\"",
         "X-Emby-Token": token,
         "Accept": "application/json",
     }
@@ -90,57 +124,50 @@ def fetch_favorite_status(conn_info, jf_id):
     user_data = payload.get("UserData") or {}
     return bool(user_data.get("IsFavorite", False)), payload.get("Name") or ""
 
+def extract_from_prefix(pfx):
+    dbid_s = valid_info(xbmc.getInfoLabel(f"{pfx}.DBID"))
+    dbtype_s = valid_info(xbmc.getInfoLabel(f"{pfx}.DBTYPE")).lower()
+    title_s = valid_info(xbmc.getInfoLabel(f"{pfx}.Title")) or valid_info(xbmc.getInfoLabel(f"{pfx}.Label"))
+    path_s = (
+        valid_info(xbmc.getInfoLabel(f"{pfx}.FileNameAndPath"))
+        or valid_info(xbmc.getInfoLabel(f"{pfx}.FolderPath"))
+        or valid_info(xbmc.getInfoLabel(f"{pfx}.Path"))
+    )
+    if (dbid_s.isdigit() and int(dbid_s) > 0) or dbtype_s or path_s.startswith("videodb://"):
+        return {
+            "dbid": int(dbid_s) if dbid_s.isdigit() else 0,
+            "dbtype": dbtype_s,
+            "title": title_s,
+            "path": path_s,
+            "src": pfx,
+        }
+    return None
+
 def probe_focused_item():
     win_id = xbmcgui.getCurrentWindowId()
     info = {"win": win_id, "dbtype": "", "dbid": 0, "title": "", "path": "", "folder": ""}
-    info["folder"] = xbmc.getInfoLabel("Container.FolderPath").strip()
+    info["folder"] = valid_info(xbmc.getInfoLabel("Container.FolderPath"))
 
-    # 1. Standard InfoLabels (works immediately on library/smartlist windows)
     for pfx in ("ListItem", "Container.ListItem"):
-        dbid_s = xbmc.getInfoLabel(f"{pfx}.DBID").strip()
-        dbtype_s = xbmc.getInfoLabel(f"{pfx}.DBTYPE").strip().lower()
-        title_s = xbmc.getInfoLabel(f"{pfx}.Title").strip() or xbmc.getInfoLabel(f"{pfx}.Label").strip()
-        path_s = xbmc.getInfoLabel(f"{pfx}.FileNameAndPath").strip() or xbmc.getInfoLabel(f"{pfx}.FolderPath").strip() or xbmc.getInfoLabel(f"{pfx}.Path").strip()
-        if (dbid_s.isdigit() and int(dbid_s) > 0) or dbtype_s or path_s.startswith("videodb://"):
-            info["dbid"] = int(dbid_s) if dbid_s.isdigit() else 0
-            info["dbtype"] = dbtype_s
-            info["title"] = title_s
-            info["path"] = path_s
-            info["src"] = pfx
+        hit = extract_from_prefix(pfx)
+        if hit:
+            info.update(hit)
             break
 
-    # 2. Home screen widget fallback: check focused control and probe active child container IDs
     if info["dbid"] <= 0 and not info["dbtype"]:
-        try:
-            w = xbmcgui.Window(win_id if win_id not in (10106, 9999) else 10000)
-            ctrl = w.getFocus()
-            fid = ctrl.getId()
-            info["focus_id"] = fid
-            info["sys_cid"] = xbmc.getInfoLabel("System.CurrentControlID").strip()
-            if hasattr(ctrl, "getSelectedItem"):
-                li = ctrl.getSelectedItem()
-                if li:
-                    info["li_label"] = li.getLabel()
-                    info["li_path"] = li.getPath()
-                    info["li_pos"] = ctrl.getSelectedPosition()
-            # Probe child containers of focused widget row (e.g. fid=19011 -> 190110..190119 or +1000/+2000)
-            candidates = [fid]
-            if info["sys_cid"].isdigit():
-                candidates.append(int(info["sys_cid"]))
-            candidates.extend(range(fid * 10, fid * 10 + 10))
-            candidates.extend([fid + 1000, fid + 2000, fid + 100, fid + 1])
-            for cid in candidates:
-                dbid_s = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.DBID").strip()
-                dbtype_s = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.DBTYPE").strip().lower()
-                if (dbid_s.isdigit() and int(dbid_s) > 0) or dbtype_s:
-                    info["dbid"] = int(dbid_s) if dbid_s.isdigit() else 0
-                    info["dbtype"] = dbtype_s
-                    info["title"] = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.Title").strip() or xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.Label").strip()
-                    info["path"] = xbmc.getInfoLabel(f"Window(Home).Container({cid}).ListItem.Path").strip()
-                    info["src"] = f"Window(Home).Container({cid})"
+        for cid in discover_home_widget_ids():
+            if xbmc.getCondVisibility(f"Control.HasFocus({cid})"):
+                hit = extract_from_prefix(f"Window(Home).Container({cid}).ListItem")
+                if hit:
+                    info.update(hit)
                     break
-        except Exception as e:
-            info["focus_err"] = str(e)
+
+    if info["dbid"] <= 0 and not info["dbtype"]:
+        for cid in discover_home_widget_ids():
+            hit = extract_from_prefix(f"Window(Home).Container({cid}).ListItem")
+            if hit and hit.get("dbid", 0) > 0:
+                info.update(hit)
+                break
 
     if info["dbid"] <= 0 and info["path"]:
         m = re.search(r"videodb://(movies|tvshows)/titles/(\d+)(?:/(\d+)/(\d+))?", info["path"])
@@ -158,9 +185,7 @@ def probe_focused_item():
 def on_context_opened():
     t0 = time.monotonic()
     home_win = xbmcgui.Window(10000)
-    home_win.clearProperty("Jellyfin.FavLabel")
-    home_win.clearProperty("Jellyfin.FavItemId")
-    home_win.clearProperty("Jellyfin.FavIsFav")
+    home_win.setProperty("Jellyfin.FavLabel", DEFAULT_LABEL)
 
     info = probe_focused_item()
     mtype = info.get("dbtype", "")
@@ -168,17 +193,15 @@ def on_context_opened():
     folder = info.get("folder", "")
 
     if folder.startswith("plugin://plugin.video.jellyfin"):
-        xbmc.log(f"[JF-M3] Skipped native jellyfin plugin folder: {info!r}", xbmc.LOGINFO)
         return
 
     jf_id, _, _ = resolve_jellyfin_id(dbid, mtype)
     if not jf_id:
-        xbmc.log(f"[JF-M3] Context opened -> no jf_id resolved: info={info!r}", xbmc.LOGINFO)
+        xbmc.log(f"[JF-M3] Context opened -> unresolved: info={info!r}", xbmc.LOGINFO)
         return
 
     conn_info = get_jellyfin_connection()
     if not conn_info:
-        xbmc.log(f"[JF-M3] Context opened -> jf_id={jf_id!r} but no credentials", xbmc.LOGWARNING)
         return
 
     try:
@@ -190,26 +213,23 @@ def on_context_opened():
 
     label = "Remove from Favorites" if is_fav else "Add to Favorites"
     home_win.setProperty("Jellyfin.FavLabel", label)
-    home_win.setProperty("Jellyfin.FavItemId", jf_id)
-    home_win.setProperty("Jellyfin.FavIsFav", "true" if is_fav else "false")
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     xbmc.log(
-        f"[JF-M3] Context opened ({elapsed_ms}ms) -> type={mtype!r} kodi_id={dbid} jf_id={jf_id!r} name={jf_name!r} IsFavorite={is_fav} label={label!r}",
+        f"[JF-M3] Context opened ({elapsed_ms}ms) via {info.get(\x27src\x27)} -> type={mtype!r} kodi_id={dbid} jf_id={jf_id!r} name={jf_name!r} IsFavorite={is_fav} label={label!r}",
         xbmc.LOGINFO,
     )
 
 if __name__ == "__main__":
     monitor = xbmc.Monitor()
+    home_win = xbmcgui.Window(10000)
+    home_win.setProperty("Jellyfin.FavLabel", DEFAULT_LABEL)
     was_open = False
     while not monitor.abortRequested():
         is_open = xbmc.getCondVisibility("Window.IsActive(contextmenu)")
         if is_open and not was_open:
             on_context_opened()
         elif not is_open and was_open:
-            w = xbmcgui.Window(10000)
-            w.clearProperty("Jellyfin.FavLabel")
-            w.clearProperty("Jellyfin.FavItemId")
-            w.clearProperty("Jellyfin.FavIsFav")
+            home_win.setProperty("Jellyfin.FavLabel", DEFAULT_LABEL)
         was_open = is_open
         if monitor.waitForAbort(0.05):
             break

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="context.jellyfin.favorite" name="Jellyfin Favorite" version="3.2.1" provider-name="Custom">
+<addon id="context.jellyfin.favorite" name="Jellyfin Favorite" version="3.3.0" provider-name="Custom">
     <requires>
         <import addon="xbmc.python" version="3.0.0"/>
     </requires>
@@ -8,13 +8,13 @@
         <menu id="kodi.core.main">
             <item library="addon.py">
                 <label>$INFO[Window(Home).Property(Jellyfin.FavLabel)]</label>
-                <visible>!String.IsEmpty(Window(Home).Property(Jellyfin.FavLabel))</visible>
+                <visible>!String.StartsWith(Container.FolderPath,plugin://plugin.video.jellyfin) + [String.IsEqual(ListItem.DBTYPE,movie) | String.IsEqual(ListItem.DBTYPE,tvshow) | String.IsEqual(ListItem.DBTYPE,episode) | String.StartsWith(ListItem.Path,videodb://) | String.StartsWith(ListItem.FolderPath,videodb://)]</visible>
             </item>
         </menu>
     </extension>
     <extension point="xbmc.addon.metadata">
-        <summary lang="en_GB">Milestone 3: Dynamic context-open Jellyfin favorite check</summary>
-        <description lang="en_GB">Detects context menu open, resolves Jellyfin ID and live IsFavorite status, and logs result.</description>
+        <summary lang="en_GB">Dynamic Jellyfin Favorite Context Menu</summary>
+        <description lang="en_GB">Updates context menu label to Add/Remove from Favorites and toggles Jellyfin favorite status.</description>
         <platform>all</platform>
     </extension>
 </addon>
